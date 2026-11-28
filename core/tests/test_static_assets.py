@@ -4,12 +4,9 @@ The static folder is mounted at "/", so the file agent/static/x.js is /x.js; a "
 The logos and the icon live in assets/ and docker-compose.yml mounts them into static/: the test app does not have those three, so their source files are checked instead.
 Like test_video_api.py this needs fastapi and httpx (skipped without them). From core:  python -m unittest discover -s tests
 """
-import atexit
 import os
 import re
-import shutil
 import sys
-import tempfile
 import unittest
 from html.parser import HTMLParser
 from pathlib import Path
@@ -21,9 +18,7 @@ try:
 except ImportError:
     raise unittest.SkipTest("fastapi and httpx are not installed here; run these tests in the agent container") from None
 
-DATA = tempfile.mkdtemp()  # agent.py reads these when it is imported (the other test files do the same: whichever imports first wins)
-atexit.register(shutil.rmtree, DATA, ignore_errors=True)
-os.environ.update(DATA_DIR=DATA, BUIA_PASSWORD="test")
+os.environ["BUIA_PASSWORD"] = "test"
 AGENT_DIR = Path(__file__).resolve().parents[1] / "agent"
 ROOT = AGENT_DIR.parents[1]
 COMPOSE = (AGENT_DIR.parent / "docker-compose.yml").read_text(encoding="utf-8")
@@ -33,6 +28,10 @@ if AGENT_DIR.is_dir():
     sys.path.insert(0, str(AGENT_DIR))
 import agent  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
+
+from buia_test_support import configure_agent_data  # noqa: E402
+
+configure_agent_data(agent)
 
 PAGE = "http://localhost/"
 

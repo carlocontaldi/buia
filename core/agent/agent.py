@@ -1,6 +1,6 @@
 """BUIA agent: a thin tool-calling loop between a web UI and llama-server.
 
-Virtual file system (container paths under DATA_DIR, default /data):
+Virtual file system (container paths under /data):
   buia/  -> your buia folder (read/write)
   vault/ -> a folder of notes the agent can read but not change
 """
@@ -38,22 +38,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 LLAMA_URL = os.getenv("LLAMA_URL", "http://llama:8080")
 
-def _safe_data_root() -> Path:
-    allowed_base = Path("/data").resolve()
-    raw_data_dir = os.getenv("DATA_DIR", "/data")
-    if not raw_data_dir or "\x00" in raw_data_dir:
-        return allowed_base
-    try:
-        configured = Path(raw_data_dir).expanduser().resolve()
-    except OSError:
-        return allowed_base
-    try:
-        configured.relative_to(allowed_base)
-    except ValueError:
-        return allowed_base
-    return configured
-
-DATA = _safe_data_root()
+DATA = Path("/data").resolve()
 ROOTS = [(DATA / "buia").resolve(), (DATA / "vault").resolve()]
 MEMORY_FILES = [p.strip() for p in os.getenv("MEMORY_FILES", "buia/BUIA.md,buia/memory/*.md,buia/memory/projects/*.md").split(",") if p.strip()]
 try:

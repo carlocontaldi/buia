@@ -3,9 +3,7 @@
 The buia folder is the repo root, so these are reachable by the file tools unless protected() covers them.
 Like the other agent tests this needs fastapi and httpx (skipped without them). From core:  python -m unittest discover -s tests
 """
-import atexit
 import os
-import shutil
 import sys
 import tempfile
 import unittest
@@ -18,9 +16,7 @@ try:
 except ImportError:
     raise unittest.SkipTest("fastapi and httpx are not installed here; run these tests in the agent container") from None
 
-DATA = tempfile.mkdtemp()  # agent.py reads these when it is imported (the other test files do the same: whichever imports first wins)
-atexit.register(shutil.rmtree, DATA, ignore_errors=True)
-os.environ.update(DATA_DIR=DATA, BUIA_PASSWORD="test")
+os.environ["BUIA_PASSWORD"] = "test"
 AGENT_DIR = Path(__file__).resolve().parents[1] / "agent"
 if AGENT_DIR.is_dir():
     sys.path.insert(0, str(AGENT_DIR))
@@ -30,6 +26,10 @@ try:
 finally:
     if _memory_files is not None:
         os.environ["MEMORY_FILES"] = _memory_files
+
+from buia_test_support import configure_agent_data  # noqa: E402
+
+configure_agent_data(agent)
 
 
 class ProtectedTests(unittest.TestCase):
