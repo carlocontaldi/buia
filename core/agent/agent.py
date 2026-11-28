@@ -40,7 +40,13 @@ LLAMA_URL = os.getenv("LLAMA_URL", "http://llama:8080")
 
 def _safe_data_root() -> Path:
     allowed_base = Path("/data").resolve()
-    configured = Path(os.getenv("DATA_DIR", "/data")).resolve()
+    raw_data_dir = os.getenv("DATA_DIR", "/data")
+    if not raw_data_dir or "\x00" in raw_data_dir:
+        return allowed_base
+    try:
+        configured = Path(raw_data_dir).expanduser().resolve()
+    except OSError:
+        return allowed_base
     try:
         configured.relative_to(allowed_base)
     except ValueError:
