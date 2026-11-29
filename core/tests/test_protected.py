@@ -141,6 +141,42 @@ class MemoryFilesTests(unittest.TestCase):
         self.assertNotIn("TEXT-DEEP-MEMORY", prompt)  # * does not cross a folder, as in a glob
         self.assertNotIn("TEXT-VAULT-DEEP", prompt)
 
+    def test_the_loader_lists_only_the_folders_the_pattern_can_reach(self):
+        # system_prompt() runs on every chat turn: it must not walk chats/, the clone's .git or a big vault, nor match files that
+        # sit at the wrong depth. The loaded text cannot show that, so look at what is listed and what is matched.
+        files = ["buia/BUIA.md", "buia/memory/a.md", "buia/memory/deep/b.md", "buia/chats/c.json", "buia/.git/objects/x",
+                 "buia/core/d.md", "vault/n/e.md", "vault/top.md"]
+        cases = (("buia/memory/*.md", {"buia", "buia/memory"}, [("memory", "a.md")], ["a.md"]),
+                 ("vault/*.md", {"vault"}, [("top.md",)], ["top.md"]),
+                 # with ** a file is tried at every depth, so only the folders and the result are fixed
+                 ("buia/memory/**/*.md", {"buia", "buia/memory", "buia/memory/deep"}, None, ["a.md", "b.md"]))
+        for pattern, listed, matched, names in cases:
+            with self.subTest(pattern=pattern), tempfile.TemporaryDirectory() as data:
+                root = Path(data).resolve()
+                for name in files:
+                    (root / name).parent.mkdir(parents=True, exist_ok=True)
+                    (root / name).write_text("t", encoding="utf-8")
+                scanned, seen = set(), []
+                real_scandir, real_matches = os.scandir, agent.memory_pattern_matches
+
+                def scandir_spy(path):
+                    scanned.add(Path(path).relative_to(root).as_posix())
+                    return real_scandir(path)
+
+                def matches_spy(pattern_parts, path_parts):
+                    seen.append(tuple(path_parts))
+                    return real_matches(pattern_parts, path_parts)
+
+                with unittest.mock.patch.object(agent, "DATA", root), \
+                        unittest.mock.patch.object(agent, "ROOTS", [(root / "buia").resolve(), (root / "vault").resolve()]), \
+                        unittest.mock.patch.object(os, "scandir", scandir_spy), \
+                        unittest.mock.patch.object(agent, "memory_pattern_matches", matches_spy):
+                    found = list(agent.memory_pattern_candidates(pattern))
+                self.assertEqual(scanned, listed)
+                if matched is not None:
+                    self.assertEqual(sorted(seen), matched)
+                self.assertEqual(sorted(p.name for p in found), names)
+
     def test_system_prompt_rejects_files_and_symlinks_outside_allowed_roots(self):
         with tempfile.TemporaryDirectory() as data:
             root = Path(data).resolve()

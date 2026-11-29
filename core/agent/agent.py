@@ -858,36 +858,38 @@ def memory_pattern_matches(pattern_parts: list[str], path_parts: tuple[str, ...]
 
 
 def memory_pattern_candidates(pattern: str):
-    """Enumerate a validated memory pattern without passing environment text to a path glob."""
+    """Enumerate a validated memory pattern without passing environment text to a path glob.
+    Runs on every chat turn, so it lists only the folders the pattern can reach and works on path parts as strings."""
     parts = memory_pattern_parts(pattern)
     if parts is None:
         return
     root = ROOTS[0] if parts[0].casefold() == "buia" else ROOTS[1]
+    root_text = str(root)
     pattern_parts = parts[1:]
     max_depth = len(pattern_parts)
+    recursive = "**" in pattern_parts
+    literal_prefix = []  # the leading parts without a wildcard: the folders on the way to the files are named by them
+    for part in pattern_parts:
+        if any(char in part for char in "*?["):
+            break
+        literal_prefix.append(part.casefold())
     try:
-        for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
-            relative_dir = Path(dirpath).relative_to(root)
-            depth = len(relative_dir.parts)
-            literal_prefix = []
-            for part in pattern_parts:
-                if any(char in part for char in "*?["):
-                    break
-                literal_prefix.append(part)
-            dirnames[:] = [
-                name for name in dirnames
-                if not (Path(dirpath) / name).is_symlink()
-                and (depth >= len(literal_prefix) or fnmatchcase(name.casefold(), literal_prefix[depth].casefold()))
-                and ("**" in pattern_parts or depth + 1 <= max_depth - 1)
-            ]
+        for dirpath, dirnames, filenames in os.walk(root_text, followlinks=False):
+            dir_parts = tuple(dirpath[len(root_text) + 1:].split(os.sep)) if len(dirpath) > len(root_text) else ()
+            depth = len(dir_parts)
+            if recursive or depth + 1 <= max_depth - 1:
+                dirnames[:] = [
+                    name for name in dirnames
+                    if (depth >= len(literal_prefix) or fnmatchcase(name.casefold(), literal_prefix[depth]))
+                    and not os.path.islink(os.path.join(dirpath, name))
+                ]
+            else:
+                dirnames[:] = []
+            if not recursive and depth + 1 != max_depth:
+                continue  # without ** a file matches only at the pattern's own depth
             for name in filenames:
-                candidate = Path(dirpath) / name
-                try:
-                    rel = candidate.relative_to(root)
-                except ValueError:
-                    continue
-                if memory_pattern_matches(pattern_parts, tuple(rel.parts)):
-                    yield candidate
+                if memory_pattern_matches(pattern_parts, dir_parts + (name,)):
+                    yield Path(dirpath) / name
     except (OSError, RuntimeError):
         return
 
@@ -899,7 +901,7 @@ def system_prompt() -> str:
     files = []
     seen = set()
     for pattern in MEMORY_FILES:
-        # case_sensitive=False: memory/projects and memory/Projects are one folder in Obsidian on Windows, and is_memory_file() compares case-insensitively too.
+        # Names are compared without regard to case: memory/projects and memory/Projects are one folder in Obsidian on Windows, and is_memory_file() does the same.
         # Only the folders the pattern names are listed, so the size of the vault or of the clone does not matter.
         for f in sorted(memory_pattern_candidates(pattern), key=lambda path: str(path).casefold()):
             try:
