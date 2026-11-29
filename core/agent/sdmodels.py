@@ -287,7 +287,7 @@ async def fit_for(p, sizes):
 
 def make_custom(repo, path, fam, info=None):
     b, t = base(fam), TEMPLATES[fam]
-    pid = re.sub(r"[^a-z0-9]+", "-", (repo + "-" + path).lower()).strip("-")[:60] + "-" + hashlib.sha1((repo + path).encode(), usedforsecurity=False).hexdigest()[:6]
+    pid = re.sub(r"[^a-z0-9]+", "-", (repo + "-" + path).lower()).strip("-")[:60] + "-" + hashlib.sha256((repo + path).encode()).hexdigest()[:6]
     files = list(b["files"])
     old = files[t["model"]][1].rsplit("/", 1)[-1]
     new = path.rsplit("/", 1)[-1]

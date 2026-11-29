@@ -101,6 +101,13 @@ class CustomModels(unittest.TestCase):
         self.assertIn("umt5-xxl-encoder-Q4_K_S.gguf", p["args"])
         self.assertEqual(p["family"], "wan21-t2v-1.3b")
 
+    def test_make_custom_id_is_stable_and_tells_two_files_apart(self):
+        a = self.sd.make_custom("someone/repo", "a.gguf", "wan21-t2v-1.3b")
+        self.assertEqual(a["id"], self.sd.make_custom("someone/repo", "a.gguf", "wan21-t2v-1.3b")["id"])  # the same file added twice is caught by its id
+        self.assertNotEqual(a["id"], self.sd.make_custom("someone/repo", "A.gguf", "wan21-t2v-1.3b")["id"])  # same readable part (it is lower-cased): only the digest tells them apart
+        self.assertRegex(a["id"], r"^someone-repo-a-gguf-[0-9a-f]{6}$")
+        self.assertTrue(self.sd.custom_ok(a))
+
     def test_custom_path_rejects_shell_word_splitting_and_wildcards(self):
         for path in ("folder/model file.gguf", "folder/model\tfile.gguf", "folder/model*.gguf", "folder/model[1].gguf"):
             with self.subTest(path=path), self.assertRaises(self.sd.HTTPException) as e:
