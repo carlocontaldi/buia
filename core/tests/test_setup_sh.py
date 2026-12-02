@@ -1,5 +1,5 @@
 """Tests for ../setup.sh, the Linux script that installs and updates. It runs the real script in a copy of the repository layout, with stand-ins
-for docker, git, curl, nvidia-smi and tailscale that only write down how they were called, so nothing is installed, pulled or started.
+for docker, git, curl, nvidia-smi, nproc and tailscale that only write down how they were called, so nothing is installed, pulled or started.
 They need bash and GNU sed/find (Linux).
 
 Run from core:  python -m unittest discover -s tests
@@ -25,12 +25,24 @@ echo "docker $*" >> "$FAKE_LOG"
 [ "$1 $2" = "compose version" ] && exit 0
 case "$1" in
   info) case "${FAKE_DOCKER:-ok}" in
-          ok) echo 27.0.0; exit 0 ;;
+          ok) case "$*" in
+                *OperatingSystem*) echo "${FAKE_OS:-Ubuntu 26.04 LTS}|${FAKE_ROOT:-/var/lib/docker}|${FAKE_MEM:-34359738368}" ;;
+                *) echo 27.0.0 ;;
+              esac; exit 0 ;;
           denied) echo "permission denied while trying to connect to the Docker daemon socket" >&2; exit 1 ;;
           *) echo "Cannot connect to the Docker daemon" >&2; exit 1 ;;
         esac ;;
-  run) [ "${FAKE_GPU:-ok}" = ok ] && exit 0; exit 125 ;;
-  image) echo "ghcr.io/ggml-org/llama.cpp@sha256:newest"; exit 0 ;;
+  run) case "${FAKE_GPU:-ok}" in
+         ok) exit 0 ;;
+         cdi) echo "docker: Error response from daemon: failed to discover GPU vendor from CDI: no known GPU vendor found" >&2; exit 125 ;;
+         pull) echo "docker: Error response from daemon: Get https://registry-1.docker.io/v2/: dial tcp: lookup registry-1.docker.io: no such host" >&2; exit 125 ;;
+         msg) echo "docker: $FAKE_GPU_MSG" >&2; exit 125 ;;
+         *) echo "docker: Error response from daemon: could not select device driver with capabilities: [[gpu]]" >&2; exit 125 ;;
+       esac ;;
+  image) case "$3" in
+           *-sd) [ "$3" = "${FAKE_SD_NAME:-buia-sd}" ] && [ -n "${FAKE_SD_IMAGE:-}" ] && exit 0; exit 1 ;;
+         esac
+         echo "ghcr.io/ggml-org/llama.cpp@sha256:newest"; exit 0 ;;
 esac
 exit 0
 """,
@@ -51,6 +63,7 @@ case "$*" in
 esac
 """,
     "tailscale": '#!/bin/sh\necho "tailscale $*" >> "$FAKE_LOG"\n',
+    "nproc": '#!/bin/sh\necho "${FAKE_CPUS:-16}"\n',   # the machine running the tests must not decide how many jobs a build gets
 }
 
 
@@ -198,7 +211,7 @@ class SetupShTests(unittest.TestCase):
             f.write("LLAMA_IMAGE=ghcr.io/ggml-org/llama.cpp:server-cuda\n")
         self.assertNotIn("older than 580", self.run_setup(FAKE_DRIVER="550.54.14").stderr)
 
-    def test_docker_problems_stop_with_the_fix_and_a_missing_gpu_only_warns(self):
+    def test_docker_problems_stop_with_the_fix(self):
         r = self.run_setup(FAKE_DOCKER="denied")
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("docker group", r.stderr)
@@ -206,10 +219,88 @@ class SetupShTests(unittest.TestCase):
         r = self.run_setup(FAKE_DOCKER="down")
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("systemctl start docker", r.stderr)
+
+    def test_a_gpu_docker_cannot_use_stops_before_anything_is_built(self):
         r = self.run_setup(FAKE_GPU="no")
-        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertNotEqual(r.returncode, 0)
         self.assertIn("NVIDIA Container Toolkit", r.stderr)
-        self.assertIn("docker compose up -d --build", self.calls())
+        self.assertIn("could not select device driver", r.stderr, "Docker's own message is shown")
+        self.assertFalse(self.env.exists(), "nothing is created before the GPU works")
+        self.assertFalse([c for c in self.calls() if "up -d" in c])
+        r = self.run_setup(FAKE_GPU="cdi")   # Docker 29 sends --gpus through CDI
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("nvidia-ctk cdi generate", r.stderr)
+        self.assertNotIn("Install the NVIDIA Container Toolkit", r.stderr, "the spec is the fix here, the toolkit is installed")
+
+    def test_a_missing_driver_stops(self):
+        empty = self.tmp / "nosmi"
+        empty.mkdir()
+        for name in SHIMS:
+            if name != "nvidia-smi":
+                shutil.copy(self.bin / name, empty / name)
+        env = {k: v for k, v in os.environ.items() if k != "LLAMA_IMAGE"}
+        env.update({"PATH": f"{empty}{os.pathsep}/usr/bin{os.pathsep}/bin", "FAKE_LOG": str(self.log)})
+        r = subprocess.run(["bash", str(self.repo / "setup.sh")], env=env, cwd=self.tmp, text=True, capture_output=True, timeout=60)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("install the NVIDIA driver", r.stderr)
+
+    def test_a_gpu_test_that_could_not_pull_its_image_only_warns(self):
+        for msg in ("pull access denied for ubuntu", "lookup registry-1.docker.io: no such host", "dial tcp 1.2.3.4:443: connect: network is unreachable",
+                    "net/http: TLS handshake timeout", "Temporary failure in name resolution", "read: i/o timeout", "toomanyrequests: You have reached your pull rate limit"):
+            with self.subTest(msg):
+                r = self.run_setup(FAKE_GPU="msg", FAKE_GPU_MSG=msg)
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                self.assertIn("Could not test GPU access", r.stderr)
+                if self.env.exists():
+                    self.env.unlink()
+        r = self.run_setup(FAKE_GPU="msg", FAKE_GPU_MSG="unknown or invalid runtime name: nvidia")
+        self.assertNotEqual(r.returncode, 0, "a message that is not about the network stops")
+
+    def test_docker_desktop_stops_and_names_the_context(self):
+        r = self.run_setup(FAKE_OS="Docker Desktop")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("docker context use default", r.stderr)
+        self.assertFalse(self.env.exists())
+        self.assertFalse([c for c in self.calls() if c.startswith("docker run")], "stops before the GPU test")
+
+    def test_a_snap_daemon_is_named_when_the_gpu_test_fails(self):
+        r = self.run_setup(FAKE_GPU="no", FAKE_OS="Ubuntu Core 24", FAKE_ROOT="/var/snap/docker/common/var-lib-docker")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("snap one", r.stderr)
+        self.assertIn("snap stop --disable docker", r.stderr)
+        self.assertNotIn("Install the NVIDIA Container Toolkit", r.stderr, "the toolkit is not the fix for a snap daemon")
+        self.assertEqual(self.run_setup(FAKE_OS="Ubuntu Core 24", FAKE_ROOT="/var/snap/docker/common/var-lib-docker").returncode, 0,
+                         "a snap daemon whose GPU test passes is left alone")
+
+    def test_the_sd_build_is_limited_by_the_memory_of_the_engine(self):
+        (self.core / "sdcpp" / "docker").mkdir(parents=True)
+        dockerfile = self.core / "sdcpp" / "docker" / "Dockerfile.cuda"
+        original = "FROM x\nRUN cmake --build ./build --config Release -j$(nproc)\nFROM y\n"
+        dockerfile.write_text(original, encoding="utf-8")
+        r = self.run_setup("--sd", FAKE_MEM=str(4 * 1073741824))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("RUN cmake --build ./build --config Release -j2\n", dockerfile.read_text(encoding="utf-8"))
+        self.assertIn("limited to 2 parallel jobs", r.stdout)
+        # plenty of memory: upstream's line stays as it is
+        dockerfile.write_text(original, encoding="utf-8")
+        r = self.run_setup(FAKE_MEM=str(4096 * 1073741824))
+        self.assertEqual(dockerfile.read_text(encoding="utf-8"), original)
+        # an image that is already built keeps its cached build, so the file is not touched
+        r = self.run_setup(FAKE_MEM=str(1073741824), FAKE_SD_IMAGE="1")
+        self.assertEqual(dockerfile.read_text(encoding="utf-8"), original)
+        # the image is named after the Compose project, which .env can change
+        with self.env.open("a", encoding="utf-8") as f:
+            f.write("COMPOSE_PROJECT_NAME=buia-core\n")
+        self.run_setup(FAKE_MEM=str(1073741824), FAKE_SD_IMAGE="1", FAKE_SD_NAME="buia-core-sd")
+        self.assertEqual(dockerfile.read_text(encoding="utf-8"), original)
+        self.run_setup(FAKE_MEM=str(1073741824), FAKE_SD_IMAGE="1")   # no such image under that name yet: limited
+        self.assertIn("-j1\n", dockerfile.read_text(encoding="utf-8"))
+        dockerfile.write_text(original, encoding="utf-8")
+        # a line the script does not know is left alone
+        other = "RUN make\n"
+        dockerfile.write_text(other, encoding="utf-8")
+        self.run_setup(FAKE_MEM=str(1073741824))
+        self.assertEqual(dockerfile.read_text(encoding="utf-8"), other)
 
     @unittest.skipIf(os.getuid() == 0, "root can write anywhere")
     def test_files_the_agent_could_not_write_are_reported(self):

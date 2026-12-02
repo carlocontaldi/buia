@@ -74,14 +74,29 @@ main() {
       *) die "Docker is not running: sudo systemctl start docker. Docker said: $out" ;;
     esac
   fi
+  # Which engine answers matters: Docker Desktop and the snap daemon cannot give containers the GPU, and the engine's memory limits the sd build (step 7)
+  info=$(docker info --format '{{.OperatingSystem}}|{{.DockerRootDir}}|{{.MemTotal}}' 2>/dev/null || true)
+  engine_os=${info%%|*}; rest=${info#*|}; engine_root=${rest%%|*}; engine_mem=${rest#*|}
+  case $engine_os in
+    *"Docker Desktop"*) die "docker is talking to Docker Desktop (docker context show: $(docker context show 2>/dev/null)). On Linux its VM cannot use an NVIDIA GPU and has little memory, so BUIA cannot run on it. Switch to the Docker Engine with: docker context use default (README > Prerequisites > Linux says how to install the Engine), then run this again." ;;
+  esac
 
-  # 4. Warn early if containers cannot use the GPU
-  if ! command -v nvidia-smi >/dev/null 2>&1; then
-    warn "nvidia-smi is not here: install the NVIDIA driver (the llama.cpp image needs an NVIDIA GPU)."
-  else
-    if ! docker run --rm --gpus all ubuntu nvidia-smi >/dev/null 2>&1; then
-      warn "Docker cannot see the NVIDIA GPU. Install the NVIDIA Container Toolkit, then: sudo nvidia-ctk runtime configure --runtime=docker && sudo systemctl restart docker"
-    fi
+  # 4. Stop early if containers cannot use the GPU: docker compose up would fail on it after a long build
+  command -v nvidia-smi >/dev/null 2>&1 || die "nvidia-smi is not here: install the NVIDIA driver first (the llama.cpp image needs an NVIDIA GPU). README > Prerequisites > Linux."
+  if ! gpu=$(docker run --rm --gpus all ubuntu nvidia-smi 2>&1); then
+    case $gpu in
+      *"pull access denied"*|*"no such host"*|*"dial tcp"*|*"TLS handshake"*|*"Temporary failure"*|*"i/o timeout"*|*toomanyrequests*)
+        warn "Could not test GPU access: Docker could not pull the ubuntu image (no network?). Going on; if the services then fail to start, README > Troubleshooting lists the GPU causes." ;;
+      *)
+        case "$engine_os $engine_root" in
+          *"Ubuntu Core"*|*/var/snap/*) die "The Docker daemon here is the snap one ($engine_root). Snap confinement hides the host's NVIDIA files from containers, so --gpus cannot work. Stop it (sudo snap stop --disable docker), use the Docker Engine from docker.com (README > Prerequisites > Linux), then run this again." ;;
+        esac
+        case $gpu in
+          *CDI*|*cdi*) fix="Generate the CDI spec: sudo nvidia-ctk cdi generate --output=/etc/cdi/nvidia.yaml" ;;
+          *) fix="Install the NVIDIA Container Toolkit, then: sudo nvidia-ctk runtime configure --runtime=docker && sudo systemctl restart docker && sudo nvidia-ctk cdi generate --output=/etc/cdi/nvidia.yaml" ;;
+        esac
+        die "Docker cannot give containers the NVIDIA GPU (docker run --gpus all ubuntu nvidia-smi fails). Docker said: $(printf '%s' "$gpu" | tail -n 3 | tr '\n' ' ') $fix (README > Prerequisites > Linux), then run this again." ;;
+    esac
   fi
 
   # 5. .env: created once from .env.example, never overwritten
@@ -155,6 +170,18 @@ main() {
         say "Set SD_CUDA_ARCHITECTURES=$cap in .env (your GPU's compute capability)."
       else
         warn "Could not read the GPU's compute capability: the sd image is built for 120 (RTX 50 series). Set SD_CUDA_ARCHITECTURES in .env if yours differs."
+      fi
+    fi
+    # The upstream Dockerfile compiles with -j$(nproc): on a PC with little memory the compiler is killed after many minutes ("cannot allocate memory").
+    # Before the first build, allow about one job per 2 GiB of the engine's memory. An image that is already built keeps its Dockerfile, so a cached build stays cached.
+    dockerfile=sdcpp/docker/Dockerfile.cuda
+    project=${COMPOSE_PROJECT_NAME:-$(env_value COMPOSE_PROJECT_NAME)}   # the sd image is named <project>-sd (docker-compose.yml: name: buia)
+    if [ -f "$dockerfile" ] && [ "${engine_mem:-0}" -gt 0 ] 2>/dev/null && ! docker image inspect "${project:-buia}-sd" >/dev/null 2>&1; then
+      cpus=$(nproc 2>/dev/null || echo 1)
+      jobs=$((engine_mem / 2147483648)); [ "$jobs" -ge 1 ] || jobs=1
+      if [ "$jobs" -lt "$cpus" ] && grep -q 'cmake --build ./build --config Release -j' "$dockerfile"; then
+        sed -i -E "s|(cmake --build ./build --config Release) -j[^ ]+|\\1 -j$jobs|" "$dockerfile"
+        say "Docker has about $((engine_mem / 1073741824)) GiB of memory: the sd build is limited to $jobs parallel jobs (this PC has $cpus CPUs), so it is slow but finishes."
       fi
     fi
     if [ "$sd" -eq 1 ]; then
