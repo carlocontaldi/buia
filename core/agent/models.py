@@ -319,12 +319,17 @@ _SHARD = re.compile(r"-\d{5}-of-\d{5}\.gguf$", re.I)
 _QUANT = re.compile(r"(?<![A-Za-z0-9])((?:UD-)?(?:IQ\d(?:_[A-Z0-9]+)*|Q\d(?:_[A-Z0-9]+)*|BF16|F16|F32|MXFP4(?:_MOE)?))(?![A-Za-z0-9])", re.I)
 
 
+# Files that sit next to a model but cannot be chosen as one: vision projectors and speculative-decoding drafters.
+# Repos such as prism-ml/Bonsai-27B-gguf name them Bonsai-27B-mmproj-Q8_0.gguf and Bonsai-27B-dspark-Q4_1.gguf, so the word can be anywhere in the name.
+_NOT_A_MODEL = re.compile(r"mmproj|dspark|draft", re.I)
+
+
 def group_quants(files: list[dict]) -> list[dict]:
-    """One entry per quantization tag (split files summed); mmproj files are ignored."""
+    """One entry per quantization tag (split files summed); projector and drafter files are ignored."""
     groups: dict[str, dict] = {}
     for f in files:
         name = f["path"].rsplit("/", 1)[-1]
-        m = None if name.lower().startswith("mmproj") else _QUANT.search(_SHARD.sub(".gguf", name))
+        m = None if _NOT_A_MODEL.search(name) else _QUANT.search(_SHARD.sub(".gguf", name))
         if m:
             g = groups.setdefault(m.group(1), {"tag": m.group(1), "files": [], "size": 0})
             g["files"].append(f["path"])
