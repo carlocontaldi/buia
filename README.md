@@ -32,11 +32,52 @@ It generates text, images and videos, reads and writes your notes through file t
 
 - An NVIDIA GPU, and either
   - **Windows 11** with Docker Desktop (WSL2 backend) and its NVIDIA GPU support, or
-  - **Linux** with [Docker Engine](https://docs.docker.com/engine/install/) and its Compose plugin (`docker compose`), the NVIDIA driver and the [NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html). Your user must be in the `docker` group (`sudo usermod -aG docker $USER`, then log in again). On Ubuntu use Docker Engine from docker.com's apt repository, or Ubuntu's `docker.io` together with `docker-compose-v2`; not the snap package, which confines Docker and is untested here. SELinux hosts (Fedora, RHEL), rootless Docker and Podman are untested.
+  - **Linux** with [Docker Engine](https://docs.docker.com/engine/install/) and its Compose plugin (`docker compose`), the NVIDIA driver and the [NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html). Your user must be in the `docker` group (`sudo usermod -aG docker $USER`, then log in again). On Ubuntu use Docker Engine from docker.com's apt repository, or Ubuntu's `docker.io` together with `docker-compose-v2`; not the snap package and not Docker Desktop for Linux, neither of which gives containers the GPU. SELinux hosts (Fedora, RHEL), rootless Docker and Podman are untested.
 - NVIDIA driver recent enough for CUDA 13: 580 or newer on Linux (the compose file uses `server-cuda13`, pinned by digest to a known working build; for an older driver put `LLAMA_IMAGE=ghcr.io/ggml-org/llama.cpp:server-cuda` in `core/.env`)
 - Git. Tailscale if you want phone access.
 - For image and video generation (`-Sd` / `--sd`): the sd image is built for one GPU architecture, 12.0 by default (RTX 50 series, CUDA 12.8). `setup.cmd -Sd` (Linux: `./setup.sh --sd`) writes yours (from `nvidia-smi`) to `core/.env` as `SD_CUDA_ARCHITECTURES`. If it cannot read it, set it there yourself (`nvidia-smi --query-gpu=compute_cap --format=csv,noheader` prints it; drop the dot, 8.9 is `89`) and run the setup script again. The chat models and the CogVideoX service are not tied to that value.
 - Developed and measured on one machine: RTX 5050 Laptop GPU (8 GB VRAM), 32 GB RAM. The image and video presets assume that size.
+
+## Prerequisites
+
+Install these once, before the first `setup.cmd` / `./setup.sh`. The setup script checks Docker and GPU access and stops with the fix if something is missing; the steps below are what it points to.
+
+### Windows 11
+
+1. **NVIDIA driver**: a current Game Ready or Studio driver from [nvidia.com](https://www.nvidia.com/drivers) (or the NVIDIA app). `nvidia-smi` in PowerShell must print your GPU. You do not install CUDA yourself: it is inside the containers.
+2. **WSL2**: in an administrator PowerShell run `wsl --install`, then restart.
+3. **Docker Desktop** from [docker.com](https://www.docker.com/products/docker-desktop/), with the WSL 2 backend (the default). It includes `docker compose`, and containers get the GPU through the NVIDIA driver, with nothing more to install. Start it and check: `docker run --rm --gpus all ubuntu nvidia-smi` prints your GPU.
+4. **Git**: `winget install Git.Git`, then open a new PowerShell.
+5. Optional, for phone access: [Tailscale](https://tailscale.com/download).
+6. Optional, for image and video generation: WSL2 gets half of your RAM by default, which can be too little to build the sd image or run a video job. Put `[wsl2]` and `memory=16GB` (what you can spare) in `%UserProfile%\.wslconfig`, then run `wsl --shutdown` and start Docker Desktop again.
+
+### Linux
+
+The commands are for Ubuntu and Debian; other distributions have equivalents in the linked guides.
+
+1. **NVIDIA driver**: `sudo ubuntu-drivers install` (or the driver from [nvidia.com](https://www.nvidia.com/drivers)), then restart. `nvidia-smi` must print your GPU. The default llama.cpp image needs driver 580 or newer (see Requirements for older ones).
+2. **Docker Engine and the Compose plugin** from [docs.docker.com/engine/install](https://docs.docker.com/engine/install/). Use the Engine, not the other two Docker packages you may already have:
+   - **Docker Desktop for Linux** runs containers in a small VM that cannot use an NVIDIA GPU. If it is installed, `docker context ls` shows `desktop-linux *`: switch with `docker context use default` (Desktop sets its own context again whenever it starts, so quit it before you run BUIA, or uninstall it).
+   - **The snap `docker`** confines the daemon, which hides the host's NVIDIA files from containers. If `docker info` says `Operating System: Ubuntu Core` or a root dir under `/var/snap`, stop it with `sudo snap stop --disable docker` (or remove it with `sudo snap remove docker` once you know you need nothing in its images and volumes), then `sudo systemctl restart docker.socket docker.service`.
+3. **The docker group**: `sudo usermod -aG docker $USER`, then log out and in. Run BUIA's scripts as this user, never with `sudo`.
+4. **NVIDIA Container Toolkit**: install it from the [install guide](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html), then:
+
+   ```bash
+   sudo nvidia-ctk runtime configure --runtime=docker
+   sudo systemctl restart docker
+   sudo nvidia-ctk cdi generate --output=/etc/cdi/nvidia.yaml
+   ```
+
+   The last command matters on Docker 29 and newer, which resolves `--gpus` through CDI and fails with `failed to discover GPU vendor from CDI` without that file. Run it again after an NVIDIA driver update if the GPU test below starts failing.
+5. **Check**: `docker run --rm --gpus all ubuntu nvidia-smi` must print your GPU. `./setup.sh` runs this same test first and stops, with Docker's own message and the fix, when it fails.
+6. **Git**: `sudo apt install git`. Optional, for phone access: [Tailscale](https://tailscale.com/download), then `sudo tailscale set --operator=$USER` so that `./setup.sh --tailscale` does not need `sudo`.
+7. **Memory for image and video generation**: building the sd image compiles a lot of CUDA code. `./setup.sh --sd` looks at the memory Docker has and limits the build to about one parallel job per 2 GiB (slow on 8 GB, but it finishes). If the build is still killed (`cannot allocate memory`, `Killed signal terminated program cc1plus`), add swap and run the script again:
+
+   ```bash
+   sudo fallocate -l 16G /swapfile && sudo chmod 600 /swapfile && sudo mkswap /swapfile && sudo swapon /swapfile
+   ```
+
+   The swap file is gone after a restart unless you add it to `/etc/fstab`.
 
 ## Install
 
@@ -114,7 +155,13 @@ All settings are in `.env` (each is documented in `.env.example`). Common ones: 
 - `docker compose config` prints the resolved configuration and catches path or syntax mistakes.
 - `docker compose logs llama --tail 50` and `docker compose logs agent --tail 50` show what each container is doing.
 - Settings says the GPU is not detected: set `GPU_VRAM_MB` in `.env`, then `docker compose up -d`.
-- Linux, `could not select device driver "nvidia"` or no GPU in the containers: install the NVIDIA Container Toolkit, then `sudo nvidia-ctk runtime configure --runtime=docker && sudo systemctl restart docker`. `docker run --rm --gpus all ubuntu nvidia-smi` must print your GPU.
+- Linux, no GPU in the containers: `docker run --rm --gpus all ubuntu nvidia-smi` must print your GPU, and `./setup.sh` stops when it does not. By message:
+  - `could not select device driver` or `unknown or invalid runtime`: the NVIDIA Container Toolkit is missing or not configured (Prerequisites > Linux, step 4).
+  - `failed to discover GPU vendor from CDI`: `sudo nvidia-ctk cdi generate --output=/etc/cdi/nvidia.yaml`.
+  - `failed to fulfil mount request: open /usr/bin/nvidia-...: no such file`, or `docker info` shows `Ubuntu Core` or `/var/snap`: the daemon is the snap one (Prerequisites > Linux, step 2).
+  - `docker info` shows `Docker Desktop`, or `docker context ls` marks `desktop-linux` with `*`: `docker context use default`.
+- Linux, `./setup.sh --sd` fails after many minutes with `cannot allocate memory` or `Killed signal terminated program cc1plus`: the build ran out of memory. The script already limits the jobs by the memory Docker has; add swap (Prerequisites > Linux, step 7) or lower `-j` in `core/sdcpp/docker/Dockerfile.cuda` by hand, then run it again. Windows: raise `memory=` in `.wslconfig`.
+- A model download appears in Settings and is gone a moment later, without an error: llama.cpp refused it. `docker compose logs llama --since 10m` says why. Check the quant you picked: the list shows only language-model quants (vision projectors named `mmproj` and drafter files are left out), and a model in a new format may need a newer llama.cpp image (Update, `--llama`).
 - Linux, the agent cannot save chats, notes or models (`Permission denied`): those folders belong to root, because Docker ran as root before `BUIA_UID` was in `.env`. `./setup.sh` prints the `sudo chown -R` command for the folders it finds.
 
 ## Web access
