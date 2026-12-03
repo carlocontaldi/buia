@@ -470,7 +470,7 @@ IMAGE_MAX_SIDE = 768  # not measured yet: raise only after measuring
 VIDEO_TIMEOUT = 900  # seconds to wait for one job
 POLL_LOST = 30  # seconds a server may stay silent (restart, hiccup) before a job is given up; one failed poll must not end a job that still runs
 # CogVideoX-2b (cogvideo service, chosen in the Settings panel) has one fixed format; these must equal cogvideo/server.py. Steps: 50 is the model card's value.
-# Not measured on the 8 GB laptop: the timeout is a generous guess, lower the default steps if jobs take too long.
+# Measured on the 8 GB laptop: about 200-250 s at 10 steps, so the 1-hour timeout leaves room for 50 steps.
 COG_FORMAT, COG_STEPS, COG_DEFAULT_STEPS, COG_TIMEOUT = (720, 480, 49), (10, 50), 50, 3600
 GENERATED = DATA / "buia" / "generated"  # images and videos made by the tools
 MEDIA_MIME = {"png": "image/png", "webp": "image/webp", "webm": "video/webm"}  # what the chat UI can show

@@ -66,7 +66,7 @@ PRESETS = [
              "--backend clip=cpu,diffusion=CUDA0,vae=CUDA0 --params-backend te=cpu,diffusion=disk,vae=disk"},
     {"id": "cogvideox-2b", "kind": "video", "engine": "cogvideo", "name": "CogVideoX 2B (Diffusers, fp16)",
      "note": "Text-to-video, always 720x480 and 6 s (49 frames at 8 fps), English prompts. Runs in the separate cogvideo service "
-             "(install with -CogVideo). The 9.5 GB text encoder runs on the CPU, so it needs about 12 GB of free RAM. Not measured on the 8 GB laptop yet.",
+             "(install with -CogVideo). The 9.5 GB text encoder runs on the CPU, so it needs about 12 GB of free RAM. About 200-250 s per video at 10 steps on the 8 GB laptop.",
      "files": [("zai-org/CogVideoX-2b", path, "CogVideoX-2b/" + path) for path in (
          "model_index.json", "scheduler/scheduler_config.json",
          "text_encoder/config.json", "text_encoder/model.safetensors.index.json",
@@ -78,7 +78,7 @@ PRESETS = [
 
 # Template-only families (no download of their own): the companion files and flags that every model of the family needs, copied by
 # make_custom. Slot 0 of "files" is a placeholder for the model file. Flags follow stable-diffusion.cpp's docs/flux.md and docs/sd.md at the
-# pinned tag; they were not measured on the RTX 5050 laptop (the presets above were), and have no twin in .env.example.
+# pinned tag; they were not measured on the RTX 5050 laptop (the presets above were, except Wan 2.2), and have no twin in .env.example.
 BASES = {
     "flux1-schnell": {"id": "flux1-schnell", "kind": "image", "name": "FLUX.1 schnell",
                       "note": "Text-to-image in 4 steps. The text encoders clip_l and T5-XXL (fp16, 9.8 GB) run on the CPU.",
