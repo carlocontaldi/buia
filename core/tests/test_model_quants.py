@@ -61,6 +61,18 @@ class QuantListTests(unittest.TestCase):
         repo = files(("Qwen3-32B-Q4_K_M.gguf", 19), ("Qwen3-0.6B-Draft-Q8_0.gguf", 0.6))
         self.assertEqual(self.tags(repo), ["Q4_K_M"])
 
+    def test_dflash2_drafters_are_not_quants_whatever_their_case_or_folder(self):
+        # Ternary-Bonsai-2-9B-gguf: a download of "Q8_0" there is the drafter, which fails with "dflash requires ctx_other"
+        repo = files(("Ternary-Bonsai-2-9B-Q2_0.gguf", 2.7), ("Ternary-Bonsai-2-9B-DFlash2-Q8_0.gguf", 1.2))
+        self.assertEqual(self.tags(repo), ["Q2_0"])
+        # GLM-5.3-Flash-Maya-GGUF: the only "Q4_K_M" is the drafter, which has no tokenizer
+        self.assertEqual(self.tags(files(("DFlash2/GLM-5.3-Flash-DFlash2-Q4_K_M.gguf", 3))), [])
+        self.assertEqual(self.tags(files(("DFlash2/anything-Q4_K_M.gguf", 3), ("m-Q8_0.gguf", 4))), ["Q8_0"])
+
+    def test_eagle_mtp_and_imatrix_files_are_not_quants(self):
+        repo = files(("m-Q4_K_M.gguf", 4), ("m-eagle3-Q4_K_M.gguf", 1), ("m-mtp-Q8_0.gguf", 1), ("m.imatrix.gguf", 1))
+        self.assertEqual(self.tags(repo), ["Q4_K_M"])
+
     def test_a_repo_with_nothing_but_a_projector_has_no_quants(self):
         self.assertEqual(self.tags(files(("mmproj-BF16.gguf", 1))), [])
 

@@ -321,7 +321,8 @@ _QUANT = re.compile(r"(?<![A-Za-z0-9])((?:UD-)?(?:IQ\d(?:_[A-Z0-9]+)*|Q\d(?:_[A-
 
 # Files that sit next to a model but cannot be chosen as one: vision projectors and speculative-decoding drafters.
 # Repos such as prism-ml/Bonsai-27B-gguf name them Bonsai-27B-mmproj-Q8_0.gguf and Bonsai-27B-dspark-Q4_1.gguf, so the word can be anywhere in the name.
-_NOT_A_MODEL = re.compile(r"mmproj|dspark|draft", re.I)
+# DFlash2 drafters (Ternary-Bonsai-2-9B-DFlash2-Q8_0.gguf, DFlash2/GLM-5.3-Flash-DFlash2-Q4_K_M.gguf) escape llama.cpp's own case-sensitive "dflash-" check, so they are matched here too, in any folder. Importance matrices are not models either.
+_NOT_A_MODEL = re.compile(r"mmproj|dspark|dflash|eagle|draft|mtp|imatrix", re.I)
 
 
 def group_quants(files: list[dict]) -> list[dict]:
@@ -329,7 +330,7 @@ def group_quants(files: list[dict]) -> list[dict]:
     groups: dict[str, dict] = {}
     for f in files:
         name = f["path"].rsplit("/", 1)[-1]
-        m = None if _NOT_A_MODEL.search(name) else _QUANT.search(_SHARD.sub(".gguf", name))
+        m = None if _NOT_A_MODEL.search(f["path"]) else _QUANT.search(_SHARD.sub(".gguf", name))
         if m:
             g = groups.setdefault(m.group(1), {"tag": m.group(1), "files": [], "size": 0})
             g["files"].append(f["path"])
