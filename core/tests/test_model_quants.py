@@ -73,6 +73,15 @@ class QuantListTests(unittest.TestCase):
         repo = files(("m-Q4_K_M.gguf", 4), ("m-eagle3-Q4_K_M.gguf", 1), ("m-mtp-Q8_0.gguf", 1), ("m.imatrix.gguf", 1))
         self.assertEqual(self.tags(repo), ["Q4_K_M"])
 
+    def test_lora_adapters_are_not_quants(self):
+        # harness-hub/Qwen3.8-27B-super-adapter-GGUF: the "F16" there is a LoRA adapter, not a model
+        self.assertEqual(self.tags(files(("Qwen3.8-27B-super-adapter-lora-F16.gguf", 0.5))), [])
+        repo = files(("m-Q4_K_M.gguf", 4), ("m-LoRA-F16.gguf", 0.1), ("loras/style.Q8_0.gguf", 0.1), ("m-lora_Q8_0.gguf", 0.1), ("m-adapter-F32.gguf", 0.1))
+        self.assertEqual(self.tags(repo), ["Q4_K_M"])
+
+    def test_a_model_whose_name_only_contains_lora_inside_a_word_is_kept(self):
+        self.assertEqual(self.tags(files(("Flora-7B-Q4_K_M.gguf", 4), ("Dolorabot-Q8_0.gguf", 7))), ["Q4_K_M", "Q8_0"])
+
     def test_a_repo_with_nothing_but_a_projector_has_no_quants(self):
         self.assertEqual(self.tags(files(("mmproj-BF16.gguf", 1))), [])
 

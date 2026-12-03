@@ -321,8 +321,8 @@ _QUANT = re.compile(r"(?<![A-Za-z0-9])((?:UD-)?(?:IQ\d(?:_[A-Z0-9]+)*|Q\d(?:_[A-
 
 # Files that sit next to a model but cannot be chosen as one: vision projectors and speculative-decoding drafters.
 # Repos such as prism-ml/Bonsai-27B-gguf name them Bonsai-27B-mmproj-Q8_0.gguf and Bonsai-27B-dspark-Q4_1.gguf, so the word can be anywhere in the name.
-# DFlash2 drafters (Ternary-Bonsai-2-9B-DFlash2-Q8_0.gguf, DFlash2/GLM-5.3-Flash-DFlash2-Q4_K_M.gguf) escape llama.cpp's own case-sensitive "dflash-" check, so they are matched here too, in any folder. Importance matrices are not models either.
-_NOT_A_MODEL = re.compile(r"mmproj|dspark|dflash|eagle|draft|mtp|imatrix", re.I)
+# DFlash2 drafters (Ternary-Bonsai-2-9B-DFlash2-Q8_0.gguf, DFlash2/GLM-5.3-Flash-DFlash2-Q4_K_M.gguf) escape llama.cpp's own case-sensitive "dflash-" check, so they are matched here too, in any folder. Importance matrices are not models either, and neither are LoRA adapters (harness-hub/Qwen3.8-27B-super-adapter-GGUF only holds Qwen3.8-27B-super-adapter-lora-F16.gguf, which llama.cpp refuses as a model: "key not found in model: qwen35.context_length"); "lora" must be a word of its own so that a name such as Flora is kept.
+_NOT_A_MODEL = re.compile(r"mmproj|dspark|dflash|eagle|draft|mtp|imatrix|adapter|(?<![a-z])loras?(?![a-z])", re.I)
 
 
 def group_quants(files: list[dict]) -> list[dict]:
