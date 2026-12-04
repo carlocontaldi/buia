@@ -22,6 +22,7 @@ REPO = CORE.parent
 SHIMS = {
     "docker": r"""#!/bin/sh
 echo "docker $*" >> "$FAKE_LOG"
+case "$*" in *" up "*) echo "${LLAMA_IMAGE-unset}" >> "$FAKE_LOG.up" ;; esac   # which llama image Compose is started with
 [ "$1 $2" = "compose version" ] && exit 0
 case "$1" in
   info) case "${FAKE_DOCKER:-ok}" in
@@ -98,6 +99,11 @@ class SetupShTests(unittest.TestCase):
 
     def env_text(self):
         return self.env.read_text(encoding="utf-8")
+
+    def started_with(self):
+        """LLAMA_IMAGE as the shell gave it to `docker compose up` ('unset' when it did not: Compose then reads .env)."""
+        up = Path(str(self.log) + ".up")
+        return up.read_text(encoding="utf-8").splitlines() if up.exists() else []
 
     def test_first_run_installs_and_the_second_run_updates(self):
         r = self.run_setup()
@@ -210,6 +216,12 @@ class SetupShTests(unittest.TestCase):
         with self.env.open("a", encoding="utf-8") as f:
             f.write("LLAMA_IMAGE=ghcr.io/ggml-org/llama.cpp:server-cuda\n")
         self.assertNotIn("older than 580", self.run_setup(FAKE_DRIVER="550.54.14").stderr)
+
+    def test_an_old_driver_still_warns_once_llama_pinned_a_cuda_13_image(self):
+        self.assertEqual(self.run_setup("--llama").returncode, 0)
+        self.assertIn("LLAMA_IMAGE=ghcr.io/ggml-org/llama.cpp:server-cuda13@sha256:newest", self.env_text())
+        self.assertIn("older than 580", self.run_setup(FAKE_DRIVER="550.54.14").stderr)
+        self.assertNotIn("older than 580", self.run_setup(FAKE_DRIVER="580.95.05").stderr)
 
     def test_docker_problems_stop_with_the_fix(self):
         r = self.run_setup(FAKE_DOCKER="denied")
@@ -331,18 +343,54 @@ class SetupShTests(unittest.TestCase):
         self.assertIn("docker pull ghcr.io/ggml-org/llama.cpp:server-cuda13", self.calls())   # no @sha256: the moving tag
         self.assertIn("sha256:newest", r.stdout)
 
+    def test_llama_option_runs_the_newest_image_not_just_shows_it(self):
+        # A pull alone changes nothing: Compose starts the digest the compose file (or .env) names. --llama must pin the new one in .env,
+        # before `docker compose up`, so that the restart runs it (an old build resolves :Q2_0 to the PQ2_0 file).
+        r = self.run_setup("--llama")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        pinned = "LLAMA_IMAGE=ghcr.io/ggml-org/llama.cpp:server-cuda13@sha256:newest"
+        self.assertEqual(self.env_text().splitlines().count(pinned), 1)
+        calls = self.calls()
+        self.assertLess(calls.index("docker pull ghcr.io/ggml-org/llama.cpp:server-cuda13"), calls.index("docker compose up -d --build"))
+        self.assertIn(pinned, r.stdout)
+        self.assertEqual(self.started_with(), ["unset"], "no shell variable: Compose reads the line just written")
+        # again: the line is replaced, never repeated, and the moving tag is pulled again
+        self.log.unlink()
+        self.assertEqual(self.run_setup("--llama").returncode, 0)
+        self.assertEqual(len(re.findall(r"(?m)^LLAMA_IMAGE=", self.env_text())), 1)
+        self.assertIn("docker pull ghcr.io/ggml-org/llama.cpp:server-cuda13", self.calls())
+        # an ordinary update leaves the pinned image alone and does not pull it
+        self.log.unlink()
+        self.assertEqual(self.run_setup().returncode, 0)
+        self.assertIn(pinned, self.env_text())
+        self.assertFalse([c for c in self.calls() if c.startswith("docker pull")])
+
     def test_llama_option_checks_the_image_you_configured(self):
         r = self.run_setup("--llama", LLAMA_IMAGE="example.test/llama:custom@sha256:abc")   # from the shell, like Compose reads it
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn("docker pull example.test/llama:custom", self.calls())
+        self.assertIn("LLAMA_IMAGE=example.test/llama:custom@sha256:newest", self.env_text())
+        self.assertEqual(self.started_with(), ["example.test/llama:custom@sha256:newest"], "the shell wins over .env, so this run gets the new digest from the shell")
+        self.assertIn("set in your shell", r.stderr)
         self.log.unlink()
-        with self.env.open("a", encoding="utf-8") as f:
-            f.write("LLAMA_IMAGE=ghcr.io/ggml-org/llama.cpp:server-cuda\n")   # from .env; the shell still wins when both are set
+        self.env.write_text(re.sub(r"(?m)^LLAMA_IMAGE=.*\n", "", self.env_text()) + "LLAMA_IMAGE=ghcr.io/ggml-org/llama.cpp:server-cuda\n", encoding="utf-8")   # from .env; the shell still wins when both are set
         self.assertEqual(self.run_setup("--llama").returncode, 0)
         self.assertIn("docker pull ghcr.io/ggml-org/llama.cpp:server-cuda", self.calls())
+        self.assertNotIn("docker pull ghcr.io/ggml-org/llama.cpp:server-cuda13", self.calls())
+        self.assertEqual(len(re.findall(r"(?m)^LLAMA_IMAGE=", self.env_text())), 1)
+        self.assertIn("LLAMA_IMAGE=ghcr.io/ggml-org/llama.cpp:server-cuda@sha256:newest", self.env_text())
         self.log.unlink()
         self.run_setup("--llama", LLAMA_IMAGE="example.test/llama:custom")
         self.assertIn("docker pull example.test/llama:custom", self.calls())
-        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def test_llama_option_stops_when_there_is_no_digest(self):
+        shim = self.bin / "docker"
+        shim.write_text(shim.read_text(encoding="utf-8").replace("echo \"ghcr.io/ggml-org/llama.cpp@sha256:newest\"; exit 0", "exit 0"), encoding="utf-8")
+        r = self.run_setup("--llama")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("could not read the digest", r.stderr)
+        self.assertNotRegex(self.env_text(), r"(?m)^LLAMA_IMAGE=", "nothing is pinned without a digest")
+        self.assertNotIn("docker compose up -d --build", self.calls())
 
     def test_unknown_option_is_refused_and_help_works(self):
         r = self.run_setup("--nope")

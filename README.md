@@ -182,13 +182,18 @@ marked `fits`, click **Use**.
 ```powershell
 cd $HOME\buia
 .\setup.cmd                # finds core\.env, so: git pull + rebuild + restart
-.\setup.cmd -Llama         # same, and show the digest of the newest llama.cpp server image (the compose file keeps the pinned one until you change it)
+.\setup.cmd -Llama         # same, and move to the newest llama.cpp server image (its digest becomes LLAMA_IMAGE in core\.env)
 .\setup.cmd -NoPull        # rebuild without pulling (local commits, or a copy that is not a git clone)
 ```
 
 On Linux it is `./setup.sh`, with `--llama` and `--no-pull`. An update pulls (`git pull --ff-only`), rebuilds what is
 installed (`sd` if `core/sdcpp/` exists, `cogvideo` if `COGVIDEO=on`), restarts, and adds to `.env` what a newer version
-needs and it lacks (a web UI password, the session salt). It never changes a value that is there.
+needs and it lacks (a web UI password, the session salt). It never changes a value that is there, except `LLAMA_IMAGE`
+when you ask for `--llama`.
+
+`--llama` (`-Llama`) pulls the moving `server-cuda13` tag, writes the digest it points to as `LLAMA_IMAGE` in `core/.env`
+and restarts `llama` with it; a pull alone would change nothing, because Compose starts the digest pinned in
+`docker-compose.yml`. Delete that line from `core/.env` to go back to the pinned build.
 
 The release number is in `core/agent/VERSION` and in the answer of `http://127.0.0.1:8000/api/health`; give it when you
 report a problem.
@@ -236,6 +241,11 @@ password), `WEB_ACCESS` (`on` by default, see Web access).
   compose logs llama --since 10m` says why. Check the quant you picked: the list shows only language-model quants
   (vision projectors named `mmproj` and drafter files are left out), and a model in a new format may need a newer
   llama.cpp image (Update, `--llama`).
+- A quant downloads as another file and then fails with `invalid ggml type 142` (`Ternary-Bonsai-2-2B-gguf:Q2_0`
+  arrives as `...-PQ2_0.gguf`, which only PrismML's fork can read): the llama.cpp image is older than 2026-11-04 and
+  matches the tag inside the longer name `PQ2_0`. Run `./setup.sh --llama` (Windows: `.\setup.cmd -Llama`), check with
+  `docker compose ps` that `llama` was recreated, delete the wrong model in Settings (it stays listed, as `:PQ2_0`) and
+  download the quant again.
 - Linux, the agent cannot save chats, notes or models (`Permission denied`): those folders belong to root, because
   Docker ran as root before `BUIA_UID` was in `.env`. `./setup.sh` prints the `sudo chown -R` command for the folders it
   finds.

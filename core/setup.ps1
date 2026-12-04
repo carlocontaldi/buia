@@ -3,8 +3,8 @@
 # Add -Tailscale to also expose the UI to your tailnet (phone access).
 # Add -Sd to also set up image/video generation (clones stable-diffusion.cpp and builds the sd service; the first build is long).
 # Add -CogVideo to also build the cogvideo service (CogVideoX-2b text-to-video, PyTorch; the first build downloads several GB).
-# Add -Llama to also look at the newest llama.cpp server image. docker-compose.yml pins the image by digest (a known working build),
-# so this only shows what the moving tag points to now. To adopt it, paste its digest into docker-compose.yml (or LLAMA_IMAGE in .env) and run this script again.
+# Add -Llama to also move to the newest llama.cpp server image: it pulls it and pins its digest as LLAMA_IMAGE in .env
+# (docker-compose.yml pins an older build; delete that line from .env to go back to it).
 # Add -NoPull to update without git pull (you have local commits, or this is not a git clone).
 # An existing .env or BUIA.md is never overwritten. Linux has setup.sh, which does the same.
 param([switch]$Tailscale, [switch]$Sd, [switch]$CogVideo, [switch]$Llama, [switch]$NoPull)
@@ -67,12 +67,15 @@ if (-not (Test-Path .env)) {
     Write-Host "Created .env"
 }
 
-# 5a. The pinned llama.cpp image is built for CUDA 13, which needs NVIDIA driver 580 or newer
+# 5a. The CUDA 13 llama.cpp image (the default, and what -Llama pins) needs NVIDIA driver 580 or newer
+$llamaImage = $env:LLAMA_IMAGE   # the shell wins over .env, as in Compose
+if (-not $llamaImage) { $llamaImage = Get-EnvValue 'LLAMA_IMAGE' }
+if (-not $llamaImage) { $llamaImage = $LlamaDefault }
 $driver = ''
 if (Get-Command nvidia-smi -ErrorAction SilentlyContinue) { $driver = [string](nvidia-smi --query-gpu=driver_version --format=csv,noheader 2>$null | Select-Object -First 1) }
 $driverMajor = 0
-if ([int]::TryParse(($driver -split '\.')[0], [ref]$driverMajor) -and $driverMajor -lt 580 -and -not $env:LLAMA_IMAGE -and -not (Get-EnvValue 'LLAMA_IMAGE')) {
-    Write-Warning "NVIDIA driver $driver is older than 580, which the pinned CUDA 13 llama.cpp image needs. Put LLAMA_IMAGE=ghcr.io/ggml-org/llama.cpp:server-cuda in core\.env (README > Requirements), then run this again."
+if ([int]::TryParse(($driver -split '\.')[0], [ref]$driverMajor) -and $driverMajor -lt 580 -and $llamaImage -like '*cuda13*') {
+    Write-Warning "NVIDIA driver $driver is older than 580, which the CUDA 13 llama.cpp image needs. Put LLAMA_IMAGE=ghcr.io/ggml-org/llama.cpp:server-cuda in core\.env (README > Requirements), then run this again."
 }
 
 # 5b. Web UI password: a random one if .env has none, never overwritten
@@ -139,16 +142,25 @@ if (@(Get-Content .env) -match '^COGVIDEO=on') {
     }
 }
 
-# 8. Optional: what the newest llama.cpp image is now (the compose file keeps the pinned one)
+# 8. Optional: the newest llama.cpp image. docker-compose.yml pins one (a known working build, which gets older): pull the moving tag and
+#    pin what it points to now as LLAMA_IMAGE in .env, so that the restart below really runs it (a pull alone changes nothing: Compose
+#    starts the pinned digest, and an old build can pick the wrong file for a quant tag, e.g. PQ2_0 for :Q2_0)
 if ($Llama) {
-    $image = $env:LLAMA_IMAGE
-    if (-not $image) { $image = Get-EnvValue 'LLAMA_IMAGE' }
-    if (-not $image) { $image = $LlamaDefault }
-    $latest = $image -replace '@.*$', ''
+    $latest = $llamaImage -replace '@.*$', ''
     docker pull $latest
     Check "docker pull $latest"
     Write-Host "Newest $latest is:"
-    docker image inspect $latest --format "{{index .RepoDigests 0}}"
+    $newest = [string](docker image inspect $latest --format "{{index .RepoDigests 0}}")
+    Check "docker image inspect $latest"
+    Write-Host $newest
+    if ($newest -notmatch '@sha256:') { throw "could not read the digest of $latest" }
+    $pinned = "$latest@" + ($newest.Trim() -replace '^[^@]*@', '')
+    Set-EnvValue 'LLAMA_IMAGE' $pinned
+    Write-Host "LLAMA_IMAGE=$pinned is now in core\.env. Delete that line to use the image pinned in docker-compose.yml again."
+    if ($env:LLAMA_IMAGE) {
+        Write-Warning "LLAMA_IMAGE is set in your environment, which wins over core\.env: this run uses the new image, the next one will not unless you remove it."
+        $env:LLAMA_IMAGE = $pinned
+    }
 }
 
 # 9. Build and start

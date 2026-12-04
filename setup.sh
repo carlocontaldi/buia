@@ -4,7 +4,7 @@
 #   --sd          also set up image/video generation (clones stable-diffusion.cpp and builds the sd service; the first build is long)
 #   --cogvideo    also build the cogvideo service (CogVideoX-2b text-to-video, PyTorch; the first build downloads several GB)
 #   --tailscale   also expose the web UI to your tailnet (phone access)
-#   --llama       also show the digest of the newest llama.cpp server image (docker-compose.yml pins one; README > Update)
+#   --llama       also move to the newest llama.cpp server image: pulls it and pins its digest as LLAMA_IMAGE in core/.env (docker-compose.yml pins an older one; README > Update)
 #   --no-pull     update without git pull (you have local commits, or this is not a git clone)
 # An existing .env or BUIA.md is never overwritten. Run it as your normal user, not with sudo: it needs the docker group, not root.
 # Windows has setup.cmd (core/setup.ps1): the same one script for the same two jobs.
@@ -105,10 +105,13 @@ main() {
     say "Created .env"
   fi
 
-  # 5a. The pinned llama.cpp image is built for CUDA 13, which needs NVIDIA driver 580 or newer
+  # 5a. The CUDA 13 llama.cpp image (the default, and what --llama pins) needs NVIDIA driver 580 or newer
+  llama_image=${LLAMA_IMAGE:-$(env_value LLAMA_IMAGE)}; llama_image=${llama_image:-$LLAMA_DEFAULT}   # the shell wins over .env, as in Compose
   driver=$(nvidia-smi --query-gpu=driver_version --format=csv,noheader 2>/dev/null | sed -n 1p || true)
-  if [ -z "${LLAMA_IMAGE:-}" ] && [ -z "$(env_value LLAMA_IMAGE)" ] && [ "${driver%%.*}" -lt 580 ] 2>/dev/null; then
-    warn "NVIDIA driver $driver is older than 580, which the pinned CUDA 13 llama.cpp image needs. Put LLAMA_IMAGE=ghcr.io/ggml-org/llama.cpp:server-cuda in core/.env (README > Requirements), then run this again."
+  if [ "${driver%%.*}" -lt 580 ] 2>/dev/null; then
+    case $llama_image in
+      *cuda13*) warn "NVIDIA driver $driver is older than 580, which the CUDA 13 llama.cpp image needs. Put LLAMA_IMAGE=ghcr.io/ggml-org/llama.cpp:server-cuda in core/.env (README > Requirements), then run this again." ;;
+    esac
   fi
 
   # 5b. Web UI password: a random one if .env has none, never overwritten
@@ -198,12 +201,22 @@ main() {
     fi
   fi
 
-  # 8. Optional: what the newest llama.cpp image is now (the compose file keeps the pinned one)
+  # 8. Optional: the newest llama.cpp image. docker-compose.yml pins one (a known working build, which gets older): pull the moving tag and
+  #    pin what it points to now as LLAMA_IMAGE in .env, so that the restart below really runs it (a pull alone changes nothing: Compose
+  #    starts the pinned digest, and an old build can pick the wrong file for a quant tag, e.g. PQ2_0 for :Q2_0)
   if [ "$llama" -eq 1 ]; then
-    image=${LLAMA_IMAGE:-$(env_value LLAMA_IMAGE)}; image=${image:-$LLAMA_DEFAULT}; latest=${image%@*}   # the shell wins over .env, as in Compose
+    latest=${llama_image%@*}
     docker pull "$latest" || die "docker pull $latest failed"
     say "Newest $latest is:"
-    docker image inspect "$latest" --format '{{index .RepoDigests 0}}'
+    newest=$(docker image inspect "$latest" --format '{{index .RepoDigests 0}}') || die "docker image inspect $latest failed"
+    say "$newest"
+    case $newest in *@sha256:*) ;; *) die "could not read the digest of $latest" ;; esac
+    set_env LLAMA_IMAGE "$latest@${newest#*@}"
+    say "LLAMA_IMAGE=$latest@${newest#*@} is now in core/.env. Delete that line to use the image pinned in docker-compose.yml again."
+    if [ -n "${LLAMA_IMAGE:-}" ]; then
+      warn "LLAMA_IMAGE is set in your shell, which wins over core/.env: this run uses the new image, the next one will not unless you unset it."
+      export LLAMA_IMAGE="$latest@${newest#*@}"
+    fi
   fi
 
   # 9. Build and start
