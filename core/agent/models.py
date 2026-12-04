@@ -51,11 +51,20 @@ def save_settings(s: dict) -> None:
 
 
 # ---------- router client ----------
-async def call_router(method: str, path: str, **kw):
+ROUTER_ROUTES = {
+    "models": "/models",
+    "models-load": "/models/load",
+    "models-unload": "/models/unload",
+}
+
+
+async def call_router(method: str, route: str, **kw):
+    if route not in ROUTER_ROUTES:
+        raise RuntimeError("unknown llama-server route")
     try:
         async with httpx.AsyncClient(timeout=20) as c:
             # LLAMA_URL is deployment configuration (Compose points it at the private llama service); callers use fixed router paths.
-            r = await c.request(method, LLAMA_URL + path, **kw)  # lgtm[py/full-ssrf]
+            r = await c.request(method, LLAMA_URL + ROUTER_ROUTES[route], **kw)
     except httpx.HTTPError as e:
         raise HTTPException(502, f"llama-server unreachable: {e}")
     if r.status_code >= 400:
@@ -135,7 +144,7 @@ async def lifespan(app):
 
 
 async def list_models(reload: bool = False) -> list[dict]:
-    data = await call_router("GET", "/models" + ("?reload=1" if reload else ""))
+    data = await call_router("GET", "models", params={"reload": "1"} if reload else None)
     out = []
     for m in data.get("data", []):
         s = m.get("status") or {}
@@ -176,7 +185,7 @@ async def unload_all(timeout: float = 60) -> list[str]:
     Call before another engine (image/video generation) uses the GPU. The router reloads a model on demand."""
     ids = [m["id"] for m in await list_models() if m["status"] in ("loaded", "loading")]
     for mid in ids:
-        await call_router("POST", "/models/unload", json={"model": mid})
+        await call_router("POST", "models-unload", json={"model": mid})
     deadline = time.time() + timeout
     while any(m["status"] in ("loaded", "loading") for m in await list_models()):
         if time.time() > deadline:
@@ -523,7 +532,7 @@ async def api_select(body: IdBody):
     if m["status"] in ("loaded", "loading"):
         return {"selected": m["id"]}
     try:
-        await call_router("POST", "/models/load", json={"model": m["id"]})
+        await call_router("POST", "models-load", json={"model": m["id"]})
     except HTTPException as e:  # still selected; the chat request will surface the real error
         return {"selected": m["id"], "load_error": e.detail}
     return {"selected": m["id"]}
@@ -541,14 +550,14 @@ async def api_download(body: DownloadBody):
         raise HTTPException(409, "not enough free disk space for this download")
     if q["verdict"] == "no" and not body.force:
         raise HTTPException(409, "this model does not fit in memory; confirm to download anyway")
-    await call_router("POST", "/models", json={"model": q["id"]})
+    await call_router("POST", "models", json={"model": q["id"]})
     LIVE[q["id"]] = {"state": "downloading", "done": 0, "total": q["size_mb"] * MB}
     return {"id": q["id"]}
 
 
 @router.post("/models/cancel")
 async def api_cancel(body: IdBody):
-    await call_router("POST", "/models/unload", json={"model": body.id})  # also cancels a running download
+    await call_router("POST", "models-unload", json={"model": body.id})  # also cancels a running download
     LIVE.pop(body.id, None)
     return {"ok": True}
 
@@ -561,7 +570,7 @@ async def api_dismiss(body: IdBody):
 
 @router.delete("/models")
 async def api_delete(id: str):
-    await call_router("DELETE", "/models", params={"model": id})
+    await call_router("DELETE", "models", params={"model": id})
     LIVE.pop(id, None)
     s = load_settings()
     if s.get("model") == id:

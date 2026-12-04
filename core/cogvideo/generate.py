@@ -108,11 +108,11 @@ def run(job: dict, device: str = "cuda") -> None:
 def read_job(path: str) -> dict:
     temp = Path(tempfile.gettempdir()).resolve()
     supplied_path = Path(path)
-    parent = supplied_path.parent.resolve()  # lgtm[py/path-injection]
+    parent = supplied_path.parent.resolve()
     match = re.fullmatch(r"([0-9a-f]{32})\.json", supplied_path.name)
     if parent != temp or match is None:
         raise ValueError("job file must be a generated file in the temporary directory")
-    job_path = temp / f"{match.group(1)}.json"
+    job_path = temp / f"{match.group(1)}.json"  # codeql[py/path-injection]: the 32-hex regex match is resolved only under temp
     job = json.loads(job_path.read_text(encoding="utf-8"))
     expected_out = temp / f"{job_path.stem}.webm"
     if not isinstance(job, dict) or not isinstance(job.get("out"), str) or Path(job["out"]).resolve() != expected_out:

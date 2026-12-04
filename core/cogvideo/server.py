@@ -81,7 +81,7 @@ def run_job(jid: str, body: dict) -> None:
 def read_progress(jid: str) -> dict | None:
     """What generate.py last reported for a running job, or None (not started yet, or unreadable)."""
     try:
-        p = json.loads(job_path(jid, ".webm.progress").read_text(encoding="utf-8"))  # lgtm[py/path-injection]
+        p = json.loads(job_path(jid, ".webm.progress").read_text(encoding="utf-8"))  # codeql[py/path-injection]: job ids and suffixes are allowlisted
     except (OSError, ValueError):
         return None
     return p if isinstance(p, dict) else None
