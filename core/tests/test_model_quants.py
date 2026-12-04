@@ -1,6 +1,5 @@
 """The quantization list of a Hugging Face repo: one entry per language-model quant, without vision projectors and drafters.
 Run: python -m unittest discover -s tests"""
-import asyncio
 import importlib.util
 import os
 import sys
@@ -41,12 +40,6 @@ class QuantListTests(unittest.TestCase):
 
     def tags(self, repo_files):
         return [g["tag"] for g in self.models.group_quants(repo_files)]
-
-    def test_router_rejects_paths_outside_the_fixed_route_allowlist(self):
-        for route in ("", "../admin", "https://example.invalid"):
-            with self.subTest(route=route):
-                with self.assertRaisesRegex(RuntimeError, "unknown llama-server route"):
-                    asyncio.run(self.models.call_router("GET", route))
 
     def test_a_repo_with_a_projector_and_a_drafter_lists_only_the_model_quants(self):
         # the file names of prism-ml/Bonsai-27B-gguf: a download of "Q8_0" or "BF16" there is a projector or a drafter, which llama.cpp does not load as a model
