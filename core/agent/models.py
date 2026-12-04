@@ -30,7 +30,7 @@ KV_BPE = {"f32": 4.0, "f16": 2.0, "bf16": 2.0, "q8_0": 34 / 32, "q5_1": 24 / 32,
           "q4_1": 20 / 32, "q4_0": 18 / 32}  # bytes per KV element
 VRAM_RESERVE_MB = int(os.getenv("VRAM_RESERVE_MB", "2048"))  # what Windows & co. use while a model is loaded
 FIT_TARGET_MB = 1024  # llama-server's default --fit-target margin
-SETTINGS = Path(os.getenv("DATA_DIR", "/data")) / "buia" / ".buia-settings.json"
+SETTINGS = Path("/data/buia/.buia-settings.json")
 MB = 1024 * 1024
 
 
@@ -167,7 +167,7 @@ async def resolve_model() -> str:
     if len(ready) == 1:  # only one installed: just use it
         save_settings({**load_settings(), "model": ready[0]})
         return ready[0]
-    raise RuntimeError("No model selected. Open Models, download one and select it.")
+    raise RuntimeError("No model selected. Open Settings, download one and select it.")
 
 
 async def unload_all(timeout: float = 60) -> list[str]:
@@ -319,12 +319,18 @@ _SHARD = re.compile(r"-\d{5}-of-\d{5}\.gguf$", re.I)
 _QUANT = re.compile(r"(?<![A-Za-z0-9])((?:UD-)?(?:IQ\d(?:_[A-Z0-9]+)*|Q\d(?:_[A-Z0-9]+)*|BF16|F16|F32|MXFP4(?:_MOE)?))(?![A-Za-z0-9])", re.I)
 
 
+# Files that sit next to a model but cannot be chosen as one: vision projectors and speculative-decoding drafters.
+# Repos such as prism-ml/Bonsai-27B-gguf name them Bonsai-27B-mmproj-Q8_0.gguf and Bonsai-27B-dspark-Q4_1.gguf, so the word can be anywhere in the name.
+# DFlash2 drafters (Ternary-Bonsai-2-9B-DFlash2-Q8_0.gguf, DFlash2/GLM-5.3-Flash-DFlash2-Q4_K_M.gguf) escape llama.cpp's own case-sensitive "dflash-" check, so they are matched here too, in any folder. Importance matrices are not models either, and neither are LoRA adapters (harness-hub/Qwen3.8-27B-super-adapter-GGUF only holds Qwen3.8-27B-super-adapter-lora-F16.gguf, which llama.cpp refuses as a model: "key not found in model: qwen35.context_length"); "lora" must be a word of its own so that a name such as Flora is kept.
+_NOT_A_MODEL = re.compile(r"mmproj|dspark|dflash|eagle|draft|mtp|imatrix|adapter|(?<![a-z])loras?(?![a-z])", re.I)
+
+
 def group_quants(files: list[dict]) -> list[dict]:
-    """One entry per quantization tag (split files summed); mmproj files are ignored."""
+    """One entry per quantization tag (split files summed); projector and drafter files are ignored."""
     groups: dict[str, dict] = {}
     for f in files:
         name = f["path"].rsplit("/", 1)[-1]
-        m = None if name.lower().startswith("mmproj") else _QUANT.search(_SHARD.sub(".gguf", name))
+        m = None if _NOT_A_MODEL.search(f["path"]) else _QUANT.search(_SHARD.sub(".gguf", name))
         if m:
             g = groups.setdefault(m.group(1), {"tag": m.group(1), "files": [], "size": 0})
             g["files"].append(f["path"])

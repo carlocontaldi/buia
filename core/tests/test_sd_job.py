@@ -7,13 +7,11 @@ the repo layout and should be run from a checkout:
   docker compose cp tests agent:/tmp/tests
   docker compose exec agent python -m unittest discover -s /tmp/tests -p test_sd_job.py
 """
-import atexit
 import base64
 import json
 import os
 import shutil
 import sys
-import tempfile
 import threading
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -25,13 +23,15 @@ try:
 except ImportError:
     raise unittest.SkipTest("fastapi and httpx are not installed here; run these tests in the agent container") from None
 
-DATA = tempfile.mkdtemp()  # agent.py reads these when it is imported
-atexit.register(shutil.rmtree, DATA, ignore_errors=True)
-os.environ.update(DATA_DIR=DATA, BUIA_PASSWORD="test")
+os.environ["BUIA_PASSWORD"] = "test"
 AGENT_DIR = Path(__file__).resolve().parents[1] / "agent"
 if AGENT_DIR.is_dir():
     sys.path.insert(0, str(AGENT_DIR))
 import agent  # noqa: E402
+
+from buia_test_support import configure_agent_data  # noqa: E402
+
+configure_agent_data(agent)
 
 BODY = {"prompt": "a quiet forest", "width": 720, "height": 480}
 VIDEO = b"fake-webm-bytes"

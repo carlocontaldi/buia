@@ -1,15 +1,12 @@
 """Every local file that agent/static/index.html refers to (script src, link href, img src, CSS url()) must be served by the real app.
 
 The static folder is mounted at "/", so the file agent/static/x.js is /x.js; a "static/x.js" reference answers 404 and the browser silently skips it.
-The logo and icon live in assets/ and docker-compose.yml mounts them into static/: the test app does not have those two, so their source files are checked instead.
+The logos and the icon live in assets/ and docker-compose.yml mounts them into static/: the test app does not have those three, so their source files are checked instead.
 Like test_video_api.py this needs fastapi and httpx (skipped without them). From core:  python -m unittest discover -s tests
 """
-import atexit
 import os
 import re
-import shutil
 import sys
-import tempfile
 import unittest
 from html.parser import HTMLParser
 from pathlib import Path
@@ -21,9 +18,7 @@ try:
 except ImportError:
     raise unittest.SkipTest("fastapi and httpx are not installed here; run these tests in the agent container") from None
 
-DATA = tempfile.mkdtemp()  # agent.py reads these when it is imported (the other test files do the same: whichever imports first wins)
-atexit.register(shutil.rmtree, DATA, ignore_errors=True)
-os.environ.update(DATA_DIR=DATA, BUIA_PASSWORD="test")
+os.environ["BUIA_PASSWORD"] = "test"
 AGENT_DIR = Path(__file__).resolve().parents[1] / "agent"
 ROOT = AGENT_DIR.parents[1]
 COMPOSE = (AGENT_DIR.parent / "docker-compose.yml").read_text(encoding="utf-8")
@@ -33,6 +28,10 @@ if AGENT_DIR.is_dir():
     sys.path.insert(0, str(AGENT_DIR))
 import agent  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
+
+from buia_test_support import configure_agent_data  # noqa: E402
+
+configure_agent_data(agent)
 
 PAGE = "http://localhost/"
 
@@ -98,6 +97,16 @@ class StaticAssets(unittest.TestCase):
         self.assertIsNotNone(rule, "the rule that overlays the panels is gone")
         unpositioned = [p for p in panels if "#" + p not in rule.group(1)]
         self.assertEqual(unpositioned, [], "these panels would render in the page flow instead of over it")
+
+    def test_header_buttons_and_the_theme_selector_are_where_the_ui_expects_them(self):
+        html = (AGENT_DIR / "static" / "index.html").read_text(encoding="utf-8")
+        header = re.search(r"<header>(.*?)</header>", html, re.S)
+        self.assertIsNotNone(header, "the header is gone")
+        buttons = re.findall(r'<button[^>]*\bid="(\w+)"', header.group(1))
+        self.assertEqual(buttons, ["chats", "models", "vopen", "new"], "header buttons: Chats, Settings, Video dashboard, New")
+        for ident in ("vopen", "theme"):  # the page looks both up by id: a second one would silently win or lose
+            self.assertEqual(len(re.findall(rf'\bid="{ident}"', html)), 1, ident)
+        self.assertTrue(html.index('<div id="mpanel"') < html.index('id="theme"') < html.index('<div id="vpanel"'), "the theme selector belongs in the Settings panel")
 
 if __name__ == "__main__":
     unittest.main()

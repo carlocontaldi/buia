@@ -3,7 +3,6 @@ fake sd-server (progress only in its log file, as the real one) or a fake cogvid
 
 Like test_sd_job.py they need fastapi and httpx (skipped without them). From core:  python -m unittest discover -s tests
 """
-import atexit
 import asyncio
 import base64
 import json
@@ -24,14 +23,16 @@ try:
 except ImportError:
     raise unittest.SkipTest("fastapi and httpx are not installed here; run these tests in the agent container") from None
 
-DATA = tempfile.mkdtemp()  # agent.py reads these when it is imported (test_sd_job.py does the same: whichever imports first wins)
-atexit.register(shutil.rmtree, DATA, ignore_errors=True)
-os.environ.update(DATA_DIR=DATA, BUIA_PASSWORD="test")
+os.environ["BUIA_PASSWORD"] = "test"
 AGENT_DIR = Path(__file__).resolve().parents[1] / "agent"
 if AGENT_DIR.is_dir():
     sys.path.insert(0, str(AGENT_DIR))
 import agent  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
+
+from buia_test_support import configure_agent_data  # noqa: E402
+
+configure_agent_data(agent)
 
 VIDEO = b"fake-webm-bytes"
 DONE = {"status": "completed", "result": {"output_format": "webm", "frame_count": 17, "fps": 16, "b64_json": base64.b64encode(VIDEO).decode()}}
