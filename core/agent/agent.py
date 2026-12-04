@@ -724,11 +724,14 @@ WEB_TOOLS = ("web_search", "web_fetch")
 def is_memory_file(path) -> bool:
     """True if path is one of MEMORY_FILES (loaded into the system prompt on every request), whether it exists yet or not."""
     try:
-        r = rel(safe(path)).casefold()
+        parts = tuple(rel(safe(path)).casefold().split("/"))
     except Exception:
         return False
-    # fnmatch's * also crosses /, so this guards at least the files the loader's glob finds; "**/" matches zero folders in a glob, hence the second form
-    return any(fnmatchcase(r, p) for pat in MEMORY_FILES for p in (pat.casefold(), pat.casefold().replace("**/", "")))
+    return any(
+        (pattern_parts := memory_pattern_parts(pattern)) is not None
+        and memory_pattern_matches(pattern_parts, parts)
+        for pattern in MEMORY_FILES
+    )
 
 
 def taints(name: str, raw_args) -> bool:

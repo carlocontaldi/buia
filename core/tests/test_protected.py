@@ -96,6 +96,11 @@ class MemoryFilesTests(unittest.TestCase):
             self.assertTrue(agent.is_memory_file("buia/BUIA.md"))
             self.assertFalse(agent.is_memory_file("buia/other.md"))
 
+    def test_taint_guard_does_not_trust_nested_memory_paths(self):
+        self.assertFalse(agent.taints("read_file", {"path": "buia/memory/note.md"}))
+        self.assertTrue(agent.taints("read_file", {"path": "buia/memory/deep/note.md"}))
+        self.assertFalse(agent.taints("read_file", {"path": "buia/memory/projects/note.md"}))
+
     def test_shipped_project_memory_paths_use_the_lowercase_folder(self):
         repo = AGENT_DIR.parent.parent
         env_example = (repo / "core" / ".env.example").read_text(encoding="utf-8")
