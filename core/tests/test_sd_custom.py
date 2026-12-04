@@ -117,7 +117,8 @@ class CustomModels(unittest.TestCase):
     def test_destination_rejects_paths_outside_the_models_directory(self):
         with tempfile.TemporaryDirectory() as models_dir, tempfile.TemporaryDirectory() as outside_dir:
             with mock.patch.object(self.sd, "SD_DIR", Path(models_dir)):
-                for relative in ("../outside.gguf", str(Path(models_dir).parent / "outside.gguf")):
+                for relative in ("../outside.gguf", str(Path(models_dir).parent / "outside.gguf"),
+                                 r"..\..\outside.gguf", r"C:\outside.gguf"):
                     with self.subTest(relative=relative), self.assertRaises(ValueError):
                         self.sd.dest(("repo/model", "model.gguf", relative))
                 try:

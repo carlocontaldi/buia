@@ -64,6 +64,10 @@ class CheckTests(unittest.TestCase):
             with self.subTest(jid=jid), self.assertRaisesRegex(ValueError, "job id"):
                 server.job_path(jid, ".webm")
 
+    def test_job_paths_reject_unexpected_suffixes(self):
+        with self.assertRaisesRegex(ValueError, "suffix"):
+            server.job_path("a" * 32, ".webm.error")
+
     def test_valid_request_gets_defaults(self):
         job, why = server.check({"prompt": "  a quiet forest  "})
         self.assertEqual(why, "")
@@ -132,6 +136,23 @@ class ReportTests(unittest.TestCase):
             job = {"prompt": "x", "out": str(Path(d) / ("a" * 32 + ".webm"))}
             job_path.write_text(json.dumps(job), encoding="utf-8")
             self.assertEqual(generate.read_job(str(job_path)), job)
+
+    def test_valid_generated_job_paths_accept_a_temp_directory_alias(self):
+        with tempfile.TemporaryDirectory() as d:
+            temp = Path(d)
+            alias = temp.parent / f"{temp.name}-alias"
+            try:
+                alias.symlink_to(temp, target_is_directory=True)
+            except OSError:
+                self.skipTest("this account cannot create symlinks")
+            try:
+                with patch.object(generate.tempfile, "gettempdir", return_value=d):
+                    job_path = alias / ("a" * 32 + ".json")
+                    job = {"prompt": "x", "out": str(alias / ("a" * 32 + ".webm"))}
+                    job_path.write_text(json.dumps(job), encoding="utf-8")
+                    self.assertEqual(generate.read_job(str(job_path)), job)
+            finally:
+                alias.unlink(missing_ok=True)
 
 
 class ApiTests(unittest.TestCase):

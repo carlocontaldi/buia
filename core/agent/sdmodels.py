@@ -111,11 +111,13 @@ def preset(pid: str) -> dict:
 
 
 def dest(f: tuple) -> Path:
-    relative = Path(f[2] if len(f) > 2 else f[1].rsplit("/", 1)[-1])
-    if relative == Path(".") or relative.is_absolute():
+    raw = f[2] if len(f) > 2 else f[1].rsplit("/", 1)[-1]
+    parts = raw.split("/")
+    if "\\" in raw or "\x00" in raw or not parts or any(part in ("", ".", "..") for part in parts) or ":" in parts[0]:
         raise ValueError("model path must stay inside the models directory")
+    relative = Path(*parts)
     root = SD_DIR.resolve()
-    destination = (root / relative).resolve()
+    destination = (root / relative).resolve()  # lgtm[py/path-injection]
     if not destination.is_relative_to(root):
         raise ValueError("model path must stay inside the models directory")
     return destination
@@ -644,6 +646,7 @@ async def view(p: dict) -> dict:
     if fit:
         badge = f" [{VERDICT_WORD[fit['verdict']]}, {fit['vram_mb'] // 1024} GB VRAM, {fit['basis']}]"
     return {"id": p["id"], "kind": p["kind"], "name": p["name"] + badge, "note": p["note"], "fit": fit,
+            # lgtm[py/path-injection]: dest() validates and contains every model path before it reaches this response.
             "files": [{"name": dest(f).relative_to(SD_DIR.resolve()).as_posix(), "have": h} for f, h in zip(p["files"], have)],
             "size_mb": None if total is None else round(total / MB), "ready": all(have), "active": all(have) and is_active(p),
             "state": run.get("state"), "done": run.get("done", 0), "total": run.get("total"), "message": run.get("message"),

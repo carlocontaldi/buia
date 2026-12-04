@@ -106,12 +106,16 @@ def run(job: dict, device: str = "cuda") -> None:
 
 
 def read_job(path: str) -> dict:
-    job_path = Path(path).resolve()
     temp = Path(tempfile.gettempdir()).resolve()
-    if job_path.parent != temp or not re.fullmatch(r"[0-9a-f]{32}\.json", job_path.name):
+    supplied_path = Path(path)
+    parent = supplied_path.parent.resolve()  # lgtm[py/path-injection]
+    match = re.fullmatch(r"([0-9a-f]{32})\.json", supplied_path.name)
+    if parent != temp or match is None:
         raise ValueError("job file must be a generated file in the temporary directory")
+    job_path = temp / f"{match.group(1)}.json"
     job = json.loads(job_path.read_text(encoding="utf-8"))
-    if not isinstance(job, dict) or job.get("out") != str(temp / f"{job_path.stem}.webm"):
+    expected_out = temp / f"{job_path.stem}.webm"
+    if not isinstance(job, dict) or not isinstance(job.get("out"), str) or Path(job["out"]).resolve() != expected_out:
         raise ValueError("job output path does not match the job file")
     return job
 

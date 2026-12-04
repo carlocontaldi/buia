@@ -54,8 +54,8 @@ def save_settings(s: dict) -> None:
 async def call_router(method: str, path: str, **kw):
     try:
         async with httpx.AsyncClient(timeout=20) as c:
-            # LLAMA_URL is an operator-configured service endpoint; callers supply only fixed router paths.
-            r = await c.request(method, LLAMA_URL + path, **kw)  # codeql[py/full-ssrf]
+            # LLAMA_URL is deployment configuration (Compose points it at the private llama service); callers use fixed router paths.
+            r = await c.request(method, LLAMA_URL + path, **kw)  # lgtm[py/full-ssrf]
     except httpx.HTTPError as e:
         raise HTTPException(502, f"llama-server unreachable: {e}")
     if r.status_code >= 400:

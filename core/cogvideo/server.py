@@ -36,6 +36,8 @@ LOCK = threading.Lock()
 def job_path(jid: str, suffix: str) -> Path:
     if not JOB_ID_RE.fullmatch(jid):
         raise ValueError("invalid video job id")
+    if suffix not in (".webm", ".webm.progress"):
+        raise ValueError("invalid video job file suffix")
     return Path(tempfile.gettempdir()) / f"{jid}{suffix}"
 
 
@@ -79,7 +81,7 @@ def run_job(jid: str, body: dict) -> None:
 def read_progress(jid: str) -> dict | None:
     """What generate.py last reported for a running job, or None (not started yet, or unreadable)."""
     try:
-        p = json.loads(job_path(jid, ".webm.progress").read_text(encoding="utf-8"))
+        p = json.loads(job_path(jid, ".webm.progress").read_text(encoding="utf-8"))  # lgtm[py/path-injection]
     except (OSError, ValueError):
         return None
     return p if isinstance(p, dict) else None
