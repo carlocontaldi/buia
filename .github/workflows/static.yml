@@ -33,17 +33,22 @@ jobs:
         uses: actions/checkout@v4
       - name: Setup Pages
         uses: actions/configure-pages@v5
-      - name: Build Pages artifact
+      - name: Build Pages notice
         run: |
           mkdir -p _site
-          cp -R core/agent/static/. _site/
-          cp assets/buia-icon-64.png assets/buia-logo.png assets/buia-logo-256.png _site/
-          sed -i \
-            -e 's|="/buia-icon-64.png"|="buia-icon-64.png"|g' \
-            -e 's|="/buia-logo.png"|="buia-logo.png"|g' \
-            -e 's|="/buia-logo-256.png"|="buia-logo-256.png"|g' \
-            -e 's|url(/buia-icon-64.png)|url(buia-icon-64.png)|g' \
-            _site/index.html
+          cat > _site/index.html <<'EOF'
+          <!doctype html>
+          <html lang="en">
+          <meta charset="utf-8">
+          <meta name="viewport" content="width=device-width, initial-scale=1">
+          <title>BUIA</title>
+          <main>
+            <h1>BUIA</h1>
+            <p>The BUIA web interface requires its companion backend and is not available as a standalone GitHub Pages site.</p>
+            <p><a href="https://github.com/carlocontaldi/buia#readme">See the setup instructions</a> to run BUIA.</p>
+          </main>
+          </html>
+          EOF
       - name: Upload artifact
         uses: actions/upload-pages-artifact@v3
         with:
