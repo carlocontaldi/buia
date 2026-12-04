@@ -11,8 +11,10 @@ The model fixes the format: 720x480, 49 frames at 8 fps (6 s), prompts of at mos
 import gc
 import json
 import os
-import subprocess
+import re
+import subprocess  # nosec B404
 import sys
+import tempfile
 from pathlib import Path
 
 MODEL = Path(os.getenv("COG_MODEL_DIR", "/models/CogVideoX-2b"))  # the folder the Settings panel downloads (sdmodels/CogVideoX-2b)
@@ -79,10 +81,15 @@ def write_webm(frames, path: Path) -> None:
     n, h, w, _ = frames.shape
     cmd = [imageio_ffmpeg.get_ffmpeg_exe(), "-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{w}x{h}",
            "-r", str(FPS), "-i", "-", "-c:v", "libvpx-vp9", "-pix_fmt", "yuv420p", "-b:v", "0", "-crf", "30", str(path)]
-    subprocess.run(cmd, input=frames.tobytes(), check=True)
+    # ffmpeg path and arguments are generated locally.
+    subprocess.run(cmd, input=frames.tobytes(), check=True)  # nosec
 
 
 def run(job: dict, device: str = "cuda") -> None:
+    out = Path(job["out"]).resolve()
+    temp = Path(tempfile.gettempdir()).resolve()
+    if out.parent != temp or not re.fullmatch(r"[0-9a-f]{32}\.webm", out.name):
+        raise ValueError("job output must be a generated file in the temporary directory")
     import torch
 
     if device == "cuda" and not torch.cuda.is_available():
@@ -98,12 +105,25 @@ def run(job: dict, device: str = "cuda") -> None:
     write_webm(frames, Path(job["out"]))
 
 
+def read_job(path: str) -> dict:
+    job_path = Path(path).resolve()
+    temp = Path(tempfile.gettempdir()).resolve()
+    if job_path.parent != temp or not re.fullmatch(r"[0-9a-f]{32}\.json", job_path.name):
+        raise ValueError("job file must be a generated file in the temporary directory")
+    job = json.loads(job_path.read_text(encoding="utf-8"))
+    if not isinstance(job, dict) or job.get("out") != str(temp / f"{job_path.stem}.webm"):
+        raise ValueError("job output path does not match the job file")
+    return job
+
+
 if __name__ == "__main__":
-    job = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+    job = None
+    error_path = None
     try:
+        job = read_job(sys.argv[1])
+        error_path = Path(job["out"] + ".error")
         run(job)
     except Exception as e:  # the server shows this message to the agent
-        err = Path(job["out"] + ".error")
-        err.parent.mkdir(parents=True, exist_ok=True)
-        err.write_text(f"{type(e).__name__}: {e}"[:500], encoding="utf-8")
+        if error_path:
+            error_path.write_text(f"{type(e).__name__}: {e}"[:500], encoding="utf-8")
         sys.exit(1)

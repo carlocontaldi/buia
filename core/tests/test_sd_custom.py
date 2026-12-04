@@ -114,6 +114,24 @@ class CustomModels(unittest.TestCase):
                 self.sd.clean_path(path)
             self.assertEqual(e.exception.status_code, 400)
 
+    def test_destination_rejects_paths_outside_the_models_directory(self):
+        with tempfile.TemporaryDirectory() as models_dir, tempfile.TemporaryDirectory() as outside_dir:
+            with mock.patch.object(self.sd, "SD_DIR", Path(models_dir)):
+                for relative in ("../outside.gguf", str(Path(models_dir).parent / "outside.gguf")):
+                    with self.subTest(relative=relative), self.assertRaises(ValueError):
+                        self.sd.dest(("repo/model", "model.gguf", relative))
+                try:
+                    (Path(models_dir) / "escape").symlink_to(outside_dir, target_is_directory=True)
+                except OSError:
+                    self.skipTest("this account cannot create symlinks")
+                with self.assertRaises(ValueError):
+                    self.sd.dest(("repo/model", "model.gguf", "escape/model.gguf"))
+
+    def test_repo_names_reject_long_or_non_ascii_components(self):
+        for repo in ("-" * 100 + "/model", "owner/" + "x" * 97, "ownér/model", "../model", "owner/.."):
+            with self.subTest(repo=repo), self.assertRaises(self.sd.HTTPException):
+                self.sd.clean_repo(repo)
+
     def test_saved_custom_model_with_an_unsafe_path_is_kept_but_not_started(self):
         unsafe = self.sd.make_custom("someone/repo", "folder/model file.gguf", "wan21-t2v-1.3b")
         with tempfile.TemporaryDirectory() as models_dir, mock.patch.object(self.sd, "SD_DIR", Path(models_dir)), \

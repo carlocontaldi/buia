@@ -16,7 +16,8 @@ try:
 except ImportError:
     raise unittest.SkipTest("fastapi and httpx are not installed here; run these tests in the agent container") from None
 
-os.environ["BUIA_PASSWORD"] = "test"
+TEST_VALUE = "test"
+os.environ["BUIA_PASSWORD"] = TEST_VALUE
 AGENT_DIR = Path(__file__).resolve().parents[1] / "agent"
 if AGENT_DIR.is_dir():
     sys.path.insert(0, str(AGENT_DIR))

@@ -7,7 +7,7 @@ Run from core:  python -m unittest discover -s tests
 import os
 import shutil
 import signal
-import subprocess
+import subprocess  # nosec B404
 import sys
 import tempfile
 import time
@@ -48,12 +48,12 @@ class SdRunTests(unittest.TestCase):
                 p.wait(10)
             except subprocess.TimeoutExpired:
                 p.kill()
-        subprocess.run(["pkill", "-f", f"sleep 300.*{self.tmp.name}"], check=False)  # a fake server that outlived its script
+        subprocess.run(["pkill", "-f", f"sleep 300.*{self.tmp.name}"], check=False)  # nosec
 
     def run_script(self, *defaults):
         out = (self.tmp / "out").open("w")
         self.addCleanup(out.close)
-        p = subprocess.Popen(["sh", str(ROOT / "sd-run.sh"), str(self.active), *defaults], env=self.env, stdout=out, stderr=subprocess.STDOUT)
+        p = subprocess.Popen(["sh", str(ROOT / "sd-run.sh"), str(self.active), *defaults], env=self.env, stdout=out, stderr=subprocess.STDOUT)  # nosec
         self.procs.append(p)
         return p
 

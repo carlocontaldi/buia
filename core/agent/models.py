@@ -10,7 +10,7 @@ import os
 import re
 import shutil
 import struct
-import subprocess
+import subprocess  # nosec B404
 import tempfile
 import time
 from contextlib import asynccontextmanager
@@ -21,7 +21,7 @@ import httpx
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
-LLAMA_URL = os.getenv("LLAMA_URL", "http://llama:8080")
+LLAMA_URL = os.getenv("LLAMA_URL", "http://llama:8080")  # private Compose service; DevSkim: ignore DS137138
 HF = os.getenv("HF_ENDPOINT", "https://huggingface.co").rstrip("/")
 HF_TOKEN = os.getenv("HF_TOKEN", "")
 CTX_SIZE = int(os.getenv("CTX_SIZE", "20480"))  # same value llama-server runs with
@@ -54,7 +54,8 @@ def save_settings(s: dict) -> None:
 async def call_router(method: str, path: str, **kw):
     try:
         async with httpx.AsyncClient(timeout=20) as c:
-            r = await c.request(method, LLAMA_URL + path, **kw)
+            # LLAMA_URL is an operator-configured service endpoint; callers supply only fixed router paths.
+            r = await c.request(method, LLAMA_URL + path, **kw)  # codeql[py/full-ssrf]
     except httpx.HTTPError as e:
         raise HTTPException(502, f"llama-server unreachable: {e}")
     if r.status_code >= 400:
@@ -389,8 +390,10 @@ def free_disk_mb() -> int:
 def _hardware_sync() -> dict:
     gpu = None
     try:
-        out = subprocess.run(["nvidia-smi", "--query-gpu=name,memory.total,memory.used", "--format=csv,noheader,nounits"],
-                             capture_output=True, text=True, timeout=5)
+        # Fixed read-only hardware query; no shell and no request-controlled arguments.
+        out = subprocess.run(  # nosec
+            ["nvidia-smi", "--query-gpu=name,memory.total,memory.used", "--format=csv,noheader,nounits"],
+            capture_output=True, text=True, timeout=5)
         rows = [[c.strip() for c in ln.split(",")] for ln in out.stdout.splitlines() if ln.strip()] if out.returncode == 0 else []
         if rows:
             gpu = {"name": " + ".join(r[0] for r in rows), "total_mb": sum(int(r[1]) for r in rows), "used_mb": sum(int(r[2]) for r in rows)}

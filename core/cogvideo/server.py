@@ -10,9 +10,10 @@ standard library on purpose: torch and diffusers are only loaded by the job.
 """
 import json
 import os
-import random
+import re
+import secrets
 import shutil
-import subprocess
+import subprocess  # nosec B404
 import sys
 import tempfile
 import threading
@@ -25,18 +26,26 @@ WIDTH, HEIGHT, FRAMES, FPS = 720, 480, 49, 8   # fixed by the model; same values
 MIN_STEPS, MAX_STEPS, DEFAULT_STEPS = 1, 50, 50
 MIN_GUIDANCE, MAX_GUIDANCE, DEFAULT_GUIDANCE = 1.0, 20.0, 6.0   # the default is the model card's value, same as generate.py
 MAX_NEGATIVE = 2000                            # characters
+JOB_ID_RE = re.compile(r"[0-9a-f]{32}")
 JOBS: dict[str, dict] = {}                     # id -> {"status", "result" | "error"}; only the newest few are kept
 JOB_FILES: dict[str, Path] = {}                # id -> finished video file in the temp folder; kept exactly as long as the job is
 PROCS: dict[str, subprocess.Popen] = {}        # id -> the generate.py process of a running job
 LOCK = threading.Lock()
 
 
+def job_path(jid: str, suffix: str) -> Path:
+    if not JOB_ID_RE.fullmatch(jid):
+        raise ValueError("invalid video job id")
+    return Path(tempfile.gettempdir()) / f"{jid}{suffix}"
+
+
 def run_job(jid: str, body: dict) -> None:
-    out = Path(tempfile.gettempdir()) / f"{jid}.webm"
+    out = job_path(jid, ".webm")
     job_file = out.with_suffix(".json")
     job_file.write_text(json.dumps(body | {"out": str(out)}), encoding="utf-8")
     try:
-        proc = subprocess.Popen([sys.executable, str(HERE / "generate.py"), str(job_file)])
+        proc = subprocess.Popen(  # nosec
+            [sys.executable, str(HERE / "generate.py"), str(job_file)])
         with LOCK:
             PROCS[jid] = proc
             job = JOBS.get(jid)
@@ -70,7 +79,7 @@ def run_job(jid: str, body: dict) -> None:
 def read_progress(jid: str) -> dict | None:
     """What generate.py last reported for a running job, or None (not started yet, or unreadable)."""
     try:
-        p = json.loads((Path(tempfile.gettempdir()) / f"{jid}.webm.progress").read_text(encoding="utf-8"))
+        p = json.loads(job_path(jid, ".webm.progress").read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
     return p if isinstance(p, dict) else None
@@ -105,7 +114,7 @@ def check(req: dict) -> tuple[dict | None, str]:
     if not isinstance(seed, int):
         return None, "seed must be an integer"
     return {"prompt": prompt.strip(), "negative": negative.strip(), "guidance": float(guidance), "steps": steps,
-            "seed": seed if seed >= 0 else random.randrange(2**32)}, ""
+            "seed": seed if seed >= 0 else secrets.randbelow(2**32)}, ""
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -194,4 +203,5 @@ class Handler(BaseHTTPRequestHandler):
 if __name__ == "__main__":
     port = int(os.getenv("PORT", "1234"))
     print(f"cogvideo: listening on :{port}", flush=True)
-    ThreadingHTTPServer(("0.0.0.0", port), Handler).serve_forever()
+    # Only the private Compose network reaches this service; it publishes no host port.
+    ThreadingHTTPServer(("0.0.0.0", port), Handler).serve_forever()  # nosec

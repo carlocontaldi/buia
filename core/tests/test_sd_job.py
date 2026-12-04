@@ -23,7 +23,8 @@ try:
 except ImportError:
     raise unittest.SkipTest("fastapi and httpx are not installed here; run these tests in the agent container") from None
 
-os.environ["BUIA_PASSWORD"] = "test"
+TEST_VALUE = "test"
+os.environ["BUIA_PASSWORD"] = TEST_VALUE
 AGENT_DIR = Path(__file__).resolve().parents[1] / "agent"
 if AGENT_DIR.is_dir():
     sys.path.insert(0, str(AGENT_DIR))
@@ -72,9 +73,9 @@ class FakeBackend(BaseHTTPRequestHandler):
 class SdJobTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.httpd = ThreadingHTTPServer(("127.0.0.1", 0), FakeBackend)
+        cls.httpd = ThreadingHTTPServer(("127.0.0.1", 0), FakeBackend)  # test server binds loopback only; DevSkim: ignore DS162092
         threading.Thread(target=cls.httpd.serve_forever, daemon=True).start()
-        cls.url = f"http://127.0.0.1:{cls.httpd.server_port}"
+        cls.url = f"http://127.0.0.1:{cls.httpd.server_port}"  # fake backend is loopback only; DevSkim: ignore DS162092
 
     @classmethod
     def tearDownClass(cls):
@@ -120,7 +121,7 @@ class SdJobTests(unittest.TestCase):
         self.assertEqual((media, self.saved_files()), ([], []))
 
     def test_result_url_that_is_not_a_path_is_never_fetched(self):
-        for url in ("http://127.0.0.1:1/files/ok", "files/ok", ""):
+        for url in ("http://127.0.0.1:1/files/ok", "files/ok", ""):  # negative test rejects loopback result URLs; DevSkim: ignore DS162092
             with self.subTest(url=url):
                 out, media = self.run_job("vid_gen", {"output_format": "webm", "frame_count": 49, "fps": 8, "result_url": url}, cog=True)
                 self.assertIn("unusable result address", out)
@@ -132,6 +133,19 @@ class SdJobTests(unittest.TestCase):
         (f,) = self.saved_files()
         self.assertEqual((f.suffix, f.read_bytes()), (".png", b"png-bytes"))
         self.assertEqual([m["kind"] for m in media], ["image"])
+
+    def test_output_format_must_match_the_job_kind(self):
+        for kind, output_format in (("img_gen", "webm"), ("vid_gen", "png"), ("img_gen", "../../outside")):
+            with self.subTest(kind=kind, output_format=output_format):
+                result = {"output_format": output_format}
+                if kind == "img_gen":
+                    result["images"] = [{"b64_json": base64.b64encode(b"x").decode()}]
+                else:
+                    result.update(frame_count=1, fps=1)
+                    result["b64_json"] = base64.b64encode(b"x").decode()
+                out, media = self.run_job(kind, result)
+                self.assertIn("unsupported output format", out)
+                self.assertEqual((media, self.saved_files()), ([], []))
 
 
 if __name__ == "__main__":

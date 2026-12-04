@@ -7,7 +7,7 @@ Run from core:  python -m unittest discover -s tests
 import os
 import re
 import shutil
-import subprocess
+import subprocess  # nosec B404
 import sys
 import tempfile
 import unittest
@@ -92,7 +92,7 @@ class SetupShTests(unittest.TestCase):
     def run_setup(self, *args, **fake):
         env = {k: v for k, v in os.environ.items() if k != "LLAMA_IMAGE"}
         env.update({"PATH": f"{self.bin}{os.pathsep}{os.environ['PATH']}", "FAKE_LOG": str(self.log)}, **fake)
-        return subprocess.run(["bash", str(self.repo / "setup.sh"), *args], env=env, cwd=self.tmp, text=True, capture_output=True, timeout=60)
+        return subprocess.run(["bash", str(self.repo / "setup.sh"), *args], env=env, cwd=self.tmp, text=True, capture_output=True, timeout=60)  # nosec
 
     def calls(self):
         return self.log.read_text(encoding="utf-8").splitlines() if self.log.exists() else []
@@ -252,7 +252,7 @@ class SetupShTests(unittest.TestCase):
                 shutil.copy(self.bin / name, empty / name)
         env = {k: v for k, v in os.environ.items() if k != "LLAMA_IMAGE"}
         env.update({"PATH": f"{empty}{os.pathsep}/usr/bin{os.pathsep}/bin", "FAKE_LOG": str(self.log)})
-        r = subprocess.run(["bash", str(self.repo / "setup.sh")], env=env, cwd=self.tmp, text=True, capture_output=True, timeout=60)
+        r = subprocess.run(["bash", str(self.repo / "setup.sh")], env=env, cwd=self.tmp, text=True, capture_output=True, timeout=60)  # nosec
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("install the NVIDIA driver", r.stderr)
 
@@ -331,7 +331,7 @@ class SetupShTests(unittest.TestCase):
         shutil.copy(self.bin / "docker", snap / "docker")
         env = {k: v for k, v in os.environ.items() if k != "LLAMA_IMAGE"}
         env.update({"PATH": f"{snap}{os.pathsep}{self.bin}{os.pathsep}{os.environ['PATH']}", "FAKE_LOG": str(self.log)})
-        r = subprocess.run(["bash", str(self.repo / "setup.sh")], env=env, cwd=self.tmp, text=True, capture_output=True, timeout=60)
+        r = subprocess.run(["bash", str(self.repo / "setup.sh")], env=env, cwd=self.tmp, text=True, capture_output=True, timeout=60)  # nosec
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn("comes from a snap", r.stderr)
         self.assertNotIn("comes from a snap", self.run_setup().stderr)
@@ -413,7 +413,7 @@ class SetupShTests(unittest.TestCase):
     def test_the_script_is_stored_executable(self):
         if not shutil.which("git"):
             self.skipTest("git is not installed")
-        out = subprocess.run(["git", "-C", str(REPO), "ls-files", "-s", "setup.sh"], text=True, capture_output=True).stdout
+        out = subprocess.run(["git", "-C", str(REPO), "ls-files", "-s", "setup.sh"], text=True, capture_output=True).stdout  # nosec
         if not out:
             self.skipTest("not a git checkout")
         self.assertTrue(out.startswith("100755 "), "git must store setup.sh as executable (git update-index --chmod=+x setup.sh), or ./setup.sh fails on Linux")

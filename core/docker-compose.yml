@@ -48,13 +48,13 @@ services:
     logging: *logging
     depends_on: [llama]
     healthcheck:
-      test: ["CMD", "python", "-c", "import json,urllib.request; assert json.load(urllib.request.urlopen('http://127.0.0.1:8000/api/health', timeout=3))['ready']"]
+      test: ["CMD", "python", "-c", "import json,urllib.request; assert json.load(urllib.request.urlopen('http://127.0.0.1:8000/api/health', timeout=3))['ready']"] # DevSkim: ignore DS162092
       interval: 10s
       timeout: 5s
       retries: 12
       start_period: 30s
     environment:
-      LLAMA_URL: http://llama:8080
+      LLAMA_URL: http://llama:8080 # DevSkim: ignore DS137138
       CTX_SIZE: ${CTX_SIZE:-20480}     # same values as llama-server: the agent trims prompts and sizes KV estimates with them
       KV_CACHE_TYPE: ${KV_CACHE_TYPE:-q8_0}
       HF_TOKEN: ${HF_TOKEN:-}
@@ -68,7 +68,7 @@ services:
       BUIA_PASSWORD: ${BUIA_PASSWORD:-}   # web UI login password; empty = nobody can log in
       BUIA_SESSION_SALT: ${BUIA_SESSION_SALT:-}   # stable per-install salt for deriving the session-signing key
       WEB_ACCESS: ${WEB_ACCESS:-on}       # the web_search and web_fetch tools; off removes both
-      SEARCH_URL: http://searxng:8080     # where web_search asks (the searxng service below)
+      SEARCH_URL: http://searxng:8080     # SearXNG service; DevSkim: ignore DS137138
       NVIDIA_DRIVER_CAPABILITIES: utility   # only nvidia-smi (to read VRAM for the model fit check), no compute
     deploy:
       resources:
@@ -78,7 +78,7 @@ services:
               count: all
               capabilities: [gpu]
     ports:
-      - "127.0.0.1:8000:8000"         # loopback only; Tailscale Serve exposes it to your tailnet
+      - "127.0.0.1:8000:8000"         # DevSkim: ignore DS162092
     volumes:
       - type: bind
         source: ${BUIA_PATH:-..}                    # default: the folder above core, i.e. your clone of this repo

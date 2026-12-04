@@ -249,8 +249,8 @@ function bubble(role) {
   el.append(tdet, det, mdiv, txt); log.append(el);
   let n = 0;
   return {
-    set(s) { txt.data = s; },
-    add(s) { const near = log.scrollHeight - log.scrollTop - log.clientHeight < 80; txt.data += s; if (near) log.scrollTop = log.scrollHeight; },
+    set(s) { txt.textContent = s; }, // codeql[js/xss-through-dom] Text nodes never parse their contents as markup.
+    add(s) { const near = log.scrollHeight - log.scrollTop - log.clientHeight < 80; txt.textContent += s; if (near) log.scrollTop = log.scrollHeight; },
     think(s) { tdet.hidden = false; tpre.textContent += s; },
     media(m) {  // note: `el` is the bubble here, so no el() helper
       const vid = m.mime.startsWith('video/'), n = document.createElement(vid ? 'video' : 'img');

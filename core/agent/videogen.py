@@ -7,8 +7,8 @@ Two engines, same job API (agent.py _sd_job):
   "cogvideo"  the cogvideo service, which reports phase and step in the job it returns (see cogvideo/server.py).
 The limits (largest size, frames, steps) are the ones agent.py measured on the 8 GB GPU; agent.py passes them in as `caps`.
 """
-import random
 import re
+import secrets
 from pathlib import Path
 
 LOG_NAME = "active-video.log"  # sd-run.sh names the log after its active file (active-video.args)
@@ -96,7 +96,7 @@ def build_body(engine: str, values: dict, caps: dict) -> dict:
     if not isinstance(negative, str) or len(negative) > MAX_NEGATIVE:
         raise BadValue(f"Negative prompt must be text of at most {MAX_NEGATIVE} characters")
     seed = _num(values, spec["seed"], int)
-    body = {"prompt": prompt.strip(), "seed": seed if seed >= 0 else random.randrange(MAX_SEED + 1), "output_format": "webm"}
+    body = {"prompt": prompt.strip(), "seed": seed if seed >= 0 else secrets.randbelow(MAX_SEED + 1), "output_format": "webm"}
     if negative.strip():
         body["negative_prompt"] = negative.strip()
     steps = _num(values, spec["steps"], int)

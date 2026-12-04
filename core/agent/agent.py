@@ -8,6 +8,7 @@ import asyncio
 import base64
 import ipaddress
 import json
+import logging
 import os
 import re
 import secrets
@@ -36,7 +37,8 @@ from pydantic import BaseModel
 from starlette.background import BackgroundTask
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-LLAMA_URL = os.getenv("LLAMA_URL", "http://llama:8080")
+LLAMA_URL = os.getenv("LLAMA_URL", "http://llama:8080")  # private Compose service; DevSkim: ignore DS137138
+LOGGER = logging.getLogger(__name__)
 
 DATA = Path("/data").resolve()
 ROOTS = [(DATA / "buia").resolve(), (DATA / "vault").resolve()]
@@ -51,7 +53,7 @@ MAX_HISTORY = int(os.getenv("MAX_HISTORY", "20"))  # chat messages kept per requ
 TOOL_OUT_MAX = 8000  # chars returned to the model per tool call
 WRITE_SUFFIXES = (".md", ".txt")  # the file tools write notes only: no scripts, no .json app state (chats/, .buia-settings.json), no media
 # Host names the web UI answers to. Anything else is refused, so a web page cannot reach the agent through DNS rebinding.
-ALLOWED_HOSTS = ["localhost", "127.0.0.1", "*.ts.net"] + [h.strip() for h in os.getenv("ALLOWED_HOSTS", "").split(",") if h.strip()]
+ALLOWED_HOSTS = ["localhost", "127.0.0.1", "*.ts.net"] + [h.strip() for h in os.getenv("ALLOWED_HOSTS", "").split(",") if h.strip()]  # documented local UI host; DevSkim: ignore DS162092
 BOOT = secrets.token_hex(4)  # new on every start: a "pending" marker from another boot belongs to a job that died with its process
 JOBS: set = set()  # running generation jobs (a strong reference, or the event loop may drop them)
 CHAT_LOCK = threading.Lock()
@@ -63,7 +65,7 @@ PROMPT_BUDGET = int(CTX_SIZE * 3 * 0.7)  # chars: assume ~3 chars/token, keep 30
 TZ = ZoneInfo(os.getenv("TZ", "UTC"))
 CHATS = Path(os.getenv("CHATS_DIR", str(DATA / "buia" / "chats")))  # one JSON file per chat
 WEB = os.getenv("WEB_ACCESS", "on").strip().lower() not in ("off", "0", "false", "no")  # the web_search and web_fetch tools: on unless .env says off
-SEARCH_URL = os.getenv("SEARCH_URL", "http://searxng:8080")  # a SearXNG with json output (compose service searxng)
+SEARCH_URL = os.getenv("SEARCH_URL", "http://searxng:8080")  # SearXNG JSON service; DevSkim: ignore DS137138
 
 BASE_PROMPT = """You are a personal assistant running locally on the user's laptop. Be concise and direct, and say so when you are unsure.
 Today is {today}.
@@ -322,7 +324,7 @@ def urls_in(text: str) -> set:
 
 def public_address(host: str, port: int) -> str:
     """The address to connect to for host, or ValueError. Every address the name has must be a public internet one (is_global): that refuses
-    localhost, the home network, the other containers (llama, sd, searxng), cloud metadata (169.254.x.x) and Tailscale (100.64.0.0/10)."""
+    localhost, the home network, the other containers (llama, sd, searxng), cloud metadata (169.254.x.x) and Tailscale (100.64.0.0/10)."""  # documented addresses rejected by the SSRF guard; DevSkim: ignore DS162092
     try:
         infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
     except socket.gaierror as e:
@@ -462,8 +464,8 @@ def web_search(query: str, count: int = 5) -> str:
                      for n, x in enumerate(results, 1))
 
 
-SD_URL = os.getenv("SD_URL", "http://sd:1234")  # stable-diffusion.cpp server (compose service `sd`, profile sd)
-SD_VIDEO_URL = os.getenv("SD_VIDEO_URL", "http://sd-video:1234")  # sd-server loaded with a video model (compose service sd-video)
+SD_URL = os.getenv("SD_URL", "http://sd:1234")  # stable-diffusion.cpp server on the private Compose network; DevSkim: ignore DS137138
+SD_VIDEO_URL = os.getenv("SD_VIDEO_URL", "http://sd-video:1234")  # sd-server with a video model on the private Compose network; DevSkim: ignore DS137138
 # Measured on the RTX 5050 laptop (8 GB): 512x512, 33 frames, 10 steps took 153 s and peaked at 6.1 GB of VRAM. Raise only after measuring.
 VIDEO_MAX_SIDE, VIDEO_MAX_FRAMES, VIDEO_MAX_STEPS = 512, 33, 20
 IMAGE_MAX_SIDE = 768  # not measured yet: raise only after measuring
@@ -474,7 +476,8 @@ POLL_LOST = 30  # seconds a server may stay silent (restart, hiccup) before a jo
 COG_FORMAT, COG_STEPS, COG_DEFAULT_STEPS, COG_TIMEOUT = (720, 480, 49), (10, 50), 50, 3600
 GENERATED = DATA / "buia" / "generated"  # images and videos made by the tools
 MEDIA_MIME = {"png": "image/png", "webp": "image/webp", "webm": "video/webm"}  # what the chat UI can show
-MEDIA_RE = re.compile(r"\d{8}-\d{6}-[a-z0-9-]+\.(?:png|webp|webm)")
+MEDIA_FORMATS = {"img_gen": ("png", "webp"), "vid_gen": ("webm",)}
+MEDIA_RE = re.compile(r"[0-9]{8}-[0-9]{6}-[a-z0-9-]+\.(?:png|webp|webm)")
 MEDIA_TOOLS = ("generate_image", "generate_video")  # tools whose result is shown in the chat
 
 
@@ -555,14 +558,15 @@ def _sd_job(kind: str, body: dict, cog: bool = False, on_poll=None, stop=None) -
                     raw = base64.b64decode(res["b64_json"])
             else:
                 raw, detail = base64.b64decode(res["images"][0]["b64_json"]), ""
+            output_format = res.get("output_format")
+            if output_format not in MEDIA_FORMATS[kind]:
+                return f"error: {label} server returned an unsupported output format", []
             GENERATED.mkdir(parents=True, exist_ok=True)
             slug = re.sub(r"[^a-z0-9]+", "-", body["prompt"].lower())[:40].strip("-") or label
-            path = GENERATED / f"{datetime.now(TZ).strftime('%Y%m%d-%H%M%S')}-{slug}-{secrets.token_hex(8)}.{res['output_format']}"
+            path = GENERATED / f"{datetime.now(TZ).strftime('%Y%m%d-%H%M%S')}-{slug}-{secrets.token_hex(8)}.{output_format}"
             path.write_bytes(raw)
             out = f"saved {rel(path)} ({detail}{body['width']}x{body['height']}, {time.time() - t0:.0f} s)"
-            mime = MEDIA_MIME.get(res["output_format"])
-            if not mime:  # e.g. avi: saved, but the browser cannot show it
-                return out, []
+            mime = MEDIA_MIME[output_format]
             return out + ". It is already shown to the user in the chat: reply with one short sentence and no links.", \
                 [{"kind": label, "url": f"/api/media/{path.name}", "mime": mime, "prompt": body["prompt"]}]
         if j["status"] in ("failed", "cancelled"):
@@ -657,8 +661,8 @@ def run_video_job(job: dict, engine: str, body: dict) -> None:
                 with VIDEO_LOCK:
                     job.update(phase=phase, step=step, steps=steps, queue=j.get("queue_position") or 0,
                                percent=videogen.percent(phase, step, steps) if phase in videogen.SHARE else None)
-            except Exception:  # the bar is only information: it must never cost the video
-                pass
+            except Exception:  # progress is best-effort; do not interrupt a video for telemetry
+                LOGGER.debug("Video progress update failed", exc_info=True)
 
         text, media = _sd_job("vid_gen", body, cog=engine == "cogvideo", on_poll=on_poll, stop=lambda: job.get("cancel", False))
         with VIDEO_LOCK:
@@ -929,7 +933,7 @@ def system_prompt() -> str:
 
 
 # ---------- chat storage (JSON files under CHATS_DIR) ----------
-ID_RE = re.compile(r"\d{8}-\d{6}-[0-9a-f]{4}")
+ID_RE = re.compile(r"[0-9]{8}-[0-9]{6}-[0-9a-f]{4}")
 
 
 def now_iso() -> str:
@@ -1185,8 +1189,9 @@ async def run(chat: dict, think: bool | None = None, gpu_owner: str = ""):
             text += note
             finished = True
             yield sse({"type": "delta", "text": note})
-    except Exception as e:  # llama-server down, malformed stream, ...
-        yield sse({"type": "error", "message": f"{type(e).__name__}: {e}"})
+    except Exception:
+        LOGGER.exception("Chat stream failed")
+        yield sse({"type": "error", "message": "The assistant could not complete this response."})
     finally:  # also runs when the client disconnects (Stop button, closed tab)
         if chat["messages"] and chat["messages"][-1].get("role") == "user":
             chat["messages"][-1].pop("in_progress", None)

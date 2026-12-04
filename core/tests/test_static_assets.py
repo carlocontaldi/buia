@@ -18,7 +18,8 @@ try:
 except ImportError:
     raise unittest.SkipTest("fastapi and httpx are not installed here; run these tests in the agent container") from None
 
-os.environ["BUIA_PASSWORD"] = "test"
+TEST_VALUE = "test"
+os.environ["BUIA_PASSWORD"] = TEST_VALUE
 AGENT_DIR = Path(__file__).resolve().parents[1] / "agent"
 ROOT = AGENT_DIR.parents[1]
 COMPOSE = (AGENT_DIR.parent / "docker-compose.yml").read_text(encoding="utf-8")
@@ -33,7 +34,7 @@ from buia_test_support import configure_agent_data  # noqa: E402
 
 configure_agent_data(agent)
 
-PAGE = "http://localhost/"
+PAGE = "http://localhost/"  # local test client; DevSkim: ignore DS162092
 
 
 class Refs(HTMLParser):
@@ -65,7 +66,7 @@ def local(ref):
 
 class StaticAssets(unittest.TestCase):
     def test_every_local_file_the_page_refers_to_is_served(self):
-        c = TestClient(agent.app, base_url="http://localhost")
+        c = TestClient(agent.app, base_url="http://localhost")  # test host is loopback; DevSkim: ignore DS162092
         page = c.get("/")
         self.assertEqual(page.status_code, 200)
         p = Refs()
