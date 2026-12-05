@@ -51,7 +51,22 @@ over Tailscale.
   --format=csv,noheader` prints it; drop the dot, 8.9 is `89`) and run the setup script again. The chat models and the
   CogVideoX service are not tied to that value.
 - Developed and measured on one machine: RTX 5050 Laptop GPU (8 GB VRAM), 32 GB RAM. The image and video presets assume
-  that size.
+  that size. What was tested on it and on a second PC is listed next.
+
+### What was tested
+
+Two PCs, always with thinking mode on:
+
+| | Windows 11 (RTX 5050, 8 GB VRAM, 32 GB RAM) | Ubuntu 26.04 (GTX 1650) |
+| --- | --- | --- |
+| Chat | Qwen3-4B (Q5_K_M), Bonsai-27B (Q1_0) | Qwen2.5-1.5B-Instruct (Q4_0), Qwen2.5-Coder-1.5B-Instruct (Q4_0), gemma-3-4b-it (Q4_K_M), Ternary-Bonsai-2-2B (Q2_0) |
+| Images | work | work |
+| Video, from the chat | every installed engine | Wan 2.2 only |
+| Video dashboard | every installed engine | Wan 2.1 and Wan 2.2; CogVideoX fails (see below) |
+
+CogVideoX gave the better videos on Windows. On the Ubuntu PC its jobs end with "killed: probably out of memory" (exit
+code -9, the process was killed), in the dashboard and in the chat, and Wan 2.1 worked from the dashboard only, not from
+the chat (the cause of that is not known). Other hardware, models and engines are untested.
 
 ## Prerequisites
 
@@ -345,6 +360,8 @@ Then, in **Settings**:
    of free RAM: on Windows inside Docker Desktop's WSL2 VM, which by default gets half of your RAM (shared with the
    other containers); on Linux the host's. If a job ends with "killed: probably out of memory", on Windows raise
    `memory=` in `%UserProfile%\.wslconfig` (`[wsl2]` section) and run `wsl --shutdown`; on Linux close other programs.
+   It ran on the Windows PC (32 GB) but was killed every time on the Ubuntu test PC (GTX 1650), so it is not known to
+   work on Linux yet; Wan 2.2 and Wan 2.1 are the video engines tested there.
 4. **Measured on the 8 GB laptop:** about 200-250 s per video at 10 steps (720x480, 49 frames); at the default 50 steps
    expect up to about five times that, 17-21 min (an estimate: the text encoder and the decode do not scale with steps);
    peak VRAM and RAM not yet recorded (timeout 1 hour). To check it, run `docker compose cp ../tools/sd_smoke.py

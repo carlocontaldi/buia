@@ -63,7 +63,7 @@ GPU_OWNER: str | None = None
 CTX_SIZE = int(os.getenv("CTX_SIZE", "20480"))  # keep equal to llama-server's -c
 PROMPT_BUDGET = int(CTX_SIZE * 3 * 0.7)  # chars: assume ~3 chars/token, keep 30% free for tool schemas + the reply
 TZ = ZoneInfo(os.getenv("TZ", "UTC"))
-CHATS = Path(os.getenv("CHATS_DIR", str(DATA / "buia" / "chats")))  # one JSON file per chat
+CHATS = DATA / "buia" / "chats"  # one JSON file per chat
 WEB = os.getenv("WEB_ACCESS", "on").strip().lower() not in ("off", "0", "false", "no")  # the web_search and web_fetch tools: on unless .env says off
 SEARCH_URL = os.getenv("SEARCH_URL", "http://searxng:8080")  # SearXNG JSON service; DevSkim: ignore DS137138
 
@@ -614,7 +614,7 @@ def generate_image(prompt: str, width: int = 512, height: int = 512, seed: int =
 
 
 # ---------- the Video panel: the same video jobs as generate_video, started from a form, with a progress bar ----------
-SD_LOG_DIR = Path(os.getenv("SD_LOG_DIR", "/sdlogs"))  # the sdlogs volume, read-only: sd-run.sh copies sd-server's output there (it has the sampling steps)
+SD_LOG_DIR = Path("/sdlogs")  # the sdlogs volume, read-only: sd-run.sh copies sd-server's output there (it has the sampling steps)
 VIDEO_CAPS = {"side": VIDEO_MAX_SIDE, "frames": VIDEO_MAX_FRAMES, "steps": VIDEO_MAX_STEPS,  # the limits generate_video uses, for the form too
               "cog_steps": COG_STEPS, "cog_default_steps": COG_DEFAULT_STEPS, "cog_format": COG_FORMAT}
 VIDEO_JOBS: dict[str, dict] = {}  # id -> what the panel shows; the newest few. Only the thread running a job and (to cancel) video_cancel change an entry, both under VIDEO_LOCK.
@@ -932,7 +932,7 @@ def system_prompt() -> str:
     return "\n\n".join(parts)
 
 
-# ---------- chat storage (JSON files under CHATS_DIR) ----------
+# ---------- chat storage (JSON files under CHATS) ----------
 ID_RE = re.compile(r"[0-9]{8}-[0-9]{6}-[0-9a-f]{4}")
 
 
