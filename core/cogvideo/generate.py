@@ -86,10 +86,14 @@ def write_webm(frames, path: Path) -> None:
     output = os.path.join(base, name)
 
     n, h, w, _ = frames.shape
-    cmd = [imageio_ffmpeg.get_ffmpeg_exe(), "-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{w}x{h}",
-           "-r", str(FPS), "-i", "-", "-c:v", "libvpx-vp9", "-pix_fmt", "yuv420p", "-b:v", "0", "-crf", "30", output]
-    # ffmpeg path and fixed arguments are generated locally; output is restricted above.
-    subprocess.run(cmd, input=frames.tobytes(), check=True)  # nosec
+    # ffmpeg writes into a private folder this process makes, so no part of its command line comes from the job file;
+    # the finished video then replaces the checked output name in one step.
+    with tempfile.TemporaryDirectory(dir=base) as work:
+        scratch = os.path.join(work, "video.webm")
+        cmd = [imageio_ffmpeg.get_ffmpeg_exe(), "-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{w}x{h}",
+               "-r", str(FPS), "-i", "-", "-c:v", "libvpx-vp9", "-pix_fmt", "yuv420p", "-b:v", "0", "-crf", "30", scratch]
+        subprocess.run(cmd, input=frames.tobytes(), check=True)  # nosec
+        os.replace(scratch, output)
 
 
 def generated(name: str) -> str:

@@ -102,15 +102,51 @@ class CogVideoNameTests(unittest.TestCase):
                 unittest.mock.patch.object(generate.tempfile, "gettempdir", return_value=d), \
                 unittest.mock.patch.dict(sys.modules, {"imageio_ffmpeg": imageio_ffmpeg}):
             output = Path(d) / name
-            with unittest.mock.patch.object(generate.subprocess, "run") as run:
+            made = []
+
+            def fake_ffmpeg(cmd, **_kw):  # stands in for ffmpeg: writes the video where the command line says
+                made.append(cmd)
+                Path(cmd[-1]).write_bytes(b"video")
+
+            with unittest.mock.patch.object(generate.subprocess, "run", side_effect=fake_ffmpeg):
                 generate.write_webm(frames, output)
-            self.assertEqual(run.call_args.args[0][-1], str(output))
+            self.assertEqual(output.read_bytes(), b"video")
+            work = os.path.dirname(made[0][-1])  # a private folder the job file knows nothing about, removed afterwards
+            self.assertNotEqual(work, os.path.realpath(d))
+            self.assertEqual(os.path.dirname(work), os.path.realpath(d))
+            self.assertFalse(os.path.exists(work))
+            self.assertNotIn(name, " ".join(made[0]))
 
             for bad in (Path(d) / "not-generated.webm", Path(d).parent / name):
                 with self.subTest(path=bad), unittest.mock.patch.object(generate.subprocess, "run") as run:
                     with self.assertRaises(ValueError):
                         generate.write_webm(None, bad)
                     run.assert_not_called()
+
+
+    def test_webm_writer_follows_a_temp_folder_that_is_reached_by_another_name(self):
+        # Windows runners reach one temp folder as both C:\\Users\\runneradmin and C:\\Users\\RUNNER~1; a symlink does the same here.
+        frames = unittest.mock.Mock()
+        frames.shape = (1, 2, 3, 3)
+        frames.tobytes.return_value = b"frames"
+        imageio_ffmpeg = unittest.mock.Mock()
+        imageio_ffmpeg.get_ffmpeg_exe.return_value = "ffmpeg"
+        name = "b" * 32 + ".webm"
+
+        def fake_ffmpeg(cmd, **_kw):
+            Path(cmd[-1]).write_bytes(b"video")
+
+        with tempfile.TemporaryDirectory() as real, tempfile.TemporaryDirectory() as parent:
+            alias = os.path.join(parent, "alias")
+            try:
+                os.symlink(real, alias, target_is_directory=True)
+            except (OSError, NotImplementedError):
+                self.skipTest("this account cannot create symlinks")
+            with unittest.mock.patch.object(generate.tempfile, "gettempdir", return_value=alias), \
+                    unittest.mock.patch.dict(sys.modules, {"imageio_ffmpeg": imageio_ffmpeg}), \
+                    unittest.mock.patch.object(generate.subprocess, "run", side_effect=fake_ffmpeg):
+                generate.write_webm(frames, Path(alias) / name)
+            self.assertEqual((Path(real) / name).read_bytes(), b"video")
 
 
 class LockoutTests(unittest.TestCase):
