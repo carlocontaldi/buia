@@ -10,7 +10,7 @@ from zoneinfo import ZoneInfo
 
 import httpx
 
-SD = os.environ.get("SD_URL", "http://sd:1234")
+SD = os.environ.get("SD_URL", "http://sd:1234")  # private Compose service; DevSkim: ignore DS137138
 OUT = os.environ.get("OUT_DIR", "/data/buia/generated")
 args = sys.argv[1:]
 w, h, frames, steps = (int(a) for a in args) if len(args) == 4 else (256, 256, 9, 10)

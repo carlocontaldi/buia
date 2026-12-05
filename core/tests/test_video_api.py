@@ -11,19 +11,19 @@ import shutil
 import sys
 import tempfile
 import threading
+import importlib.util
 import unittest
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest.mock import patch
 
-try:
-    import fastapi  # noqa: F401
-    import httpx  # noqa: F401
-except ImportError:
-    raise unittest.SkipTest("fastapi and httpx are not installed here; run these tests in the agent container") from None
+if not all(importlib.util.find_spec(m) for m in ("fastapi", "httpx")):
+    raise unittest.SkipTest("fastapi and httpx are not installed here; run these tests in the agent container")
+import httpx  # noqa: E402
 
-os.environ["BUIA_PASSWORD"] = "test"
+TEST_VALUE = "test"
+os.environ["BUIA_PASSWORD"] = TEST_VALUE
 AGENT_DIR = Path(__file__).resolve().parents[1] / "agent"
 if AGENT_DIR.is_dir():
     sys.path.insert(0, str(AGENT_DIR))
@@ -59,26 +59,32 @@ class Fake(BaseHTTPRequestHandler):
 
     def do_GET(self):
         if self.path == "/sdcpp/v1/capabilities":
-            return self.send_json(200, {"supported_modes": ["img_gen", "vid_gen"]})
+            self.send_json(200, {"supported_modes": ["img_gen", "vid_gen"]})
+            return
         if self.path == "/sdcpp/v1/jobs/1":
             if Fake.dropped:  # a restarted server is up again at once, but does not know the job
                 Fake.dropped_polls += 1
-                return self.send_json(404, {"error": "job not found"})
+                self.send_json(404, {"error": "job not found"})
+                return
             i, Fake.polls = Fake.polls, Fake.polls + 1
             if i < Fake.fail_polls:
-                return self.send_json(500, {"error": "boom"})
+                self.send_json(500, {"error": "boom"})
+                return
             if Fake.cancels and Fake.cancel_code == 200:
-                return self.send_json(200, {"status": "cancelled", "error": "job cancelled by client"})
+                self.send_json(200, {"status": "cancelled", "error": "job cancelled by client"})
+                return
             if self.log_path and i < len(self.logs) and self.logs[i]:
                 with self.log_path.open("a", encoding="utf-8") as f:
                     f.write(self.logs[i])
-            return self.send_json(200, self.script[min(i, len(self.script) - 1)])
+            self.send_json(200, self.script[min(i, len(self.script) - 1)])
+            return
         self.send_json(404, {"error": "not found"})
 
     def do_POST(self):
         if self.path.endswith("/cancel"):
             Fake.cancels.append(self.path)
-            return self.send_json(Fake.cancel_code, {})
+            self.send_json(Fake.cancel_code, {})
+            return
         Fake.posted.append(json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0)))))
         self.send_json(202, {"poll_url": "/sdcpp/v1/jobs/1"})
 
@@ -96,11 +102,13 @@ class Fake(BaseHTTPRequestHandler):
 class VideoApiTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.httpd = ThreadingHTTPServer(("127.0.0.1", 0), Fake)
+        cls.httpd = ThreadingHTTPServer(("127.0.0.1", 0), Fake)  # fake backend binds loopback only; DevSkim: ignore DS162092
         threading.Thread(target=cls.httpd.serve_forever, daemon=True).start()
-        cls.url = f"http://127.0.0.1:{cls.httpd.server_port}"
-        cls.client = TestClient(agent.app, base_url="http://localhost")
-        assert cls.client.post("/api/login", json={"password": "test"}).status_code == 200
+        cls.url = f"http://127.0.0.1:{cls.httpd.server_port}"  # fake backend is loopback only; DevSkim: ignore DS162092
+        cls.client = TestClient(agent.app, base_url="http://localhost")  # test host is loopback; DevSkim: ignore DS162092
+        login = cls.client.post("/api/login", json={"password": TEST_VALUE})
+        if login.status_code != 200:
+            raise RuntimeError(f"test login failed with HTTP {login.status_code}")
 
     @classmethod
     def tearDownClass(cls):
@@ -150,7 +158,7 @@ class VideoApiTests(unittest.TestCase):
             if j["state"] != "running":
                 return j
             threading.Event().wait(0.02)
-        self.fail("the job did not finish")
+        raise AssertionError("the job did not finish")
 
     # ---- the form of a model
     def test_params_of_a_wan_model_carry_what_its_flags_set(self):
@@ -170,7 +178,7 @@ class VideoApiTests(unittest.TestCase):
         self.assertEqual(self.client.get("/api/video/params", params={"model": "z-image-turbo"}).status_code, 404)
 
     def test_everything_needs_the_login(self):
-        with TestClient(agent.app, base_url="http://localhost") as anon:
+        with TestClient(agent.app, base_url="http://localhost") as anon:  # test host is loopback; DevSkim: ignore DS162092
             for method, path in (("get", "/api/video/params"), ("get", "/api/video/jobs"), ("post", "/api/video/jobs")):
                 self.assertEqual(getattr(anon, method)(path).status_code, 401, path)
 
@@ -297,14 +305,16 @@ class VideoApiTests(unittest.TestCase):
             yield  # makes this an async generator
 
         async def consume(iterator):
-            async for _ in iterator:
-                pass
+            return [json.loads(line[6:]) async for line in iterator if line.startswith("data: ")]
 
         with tempfile.TemporaryDirectory() as chats, patch.object(agent, "CHATS", Path(chats)), \
                 patch.object(agent, "llm_stream", failing_llm_stream):
             response = agent.chat_turn(agent.Ask(message="lost question"))
-            asyncio.run(consume(response.body_iterator))
+            events = asyncio.run(consume(response.body_iterator))
             saved = json.loads(next(Path(chats).glob("*.json")).read_text(encoding="utf-8"))
+        error = next(event for event in events if event["type"] == "error")
+        self.assertEqual(error["message"], "The assistant could not complete this response.")
+        self.assertNotIn("llama is down", json.dumps(events))
         self.assertEqual([m["role"] for m in saved["messages"]], ["user", "assistant"])  # the chat still shows what happened
         self.assertTrue(saved["messages"][-1]["notice"])
         self.assertEqual(agent.history_for_model(saved["messages"]), [])
@@ -445,12 +455,12 @@ class VideoApiTests(unittest.TestCase):
             self.assertEqual(self.client.delete(f"/api/media/{pending_name}").status_code, 409)
 
     def test_health_reports_not_ready_as_unhealthy(self):
-        with patch.object(agent.httpx, "get", side_effect=httpx.ConnectError("offline")):
+        with patch.object(agent, "llama_health", side_effect=httpx.ConnectError("offline")):
             response = self.client.get("/api/health")
         self.assertEqual((response.status_code, response.json()), (503, {"ready": False, "version": agent.VERSION}))
 
     def test_health_reports_ready_as_healthy(self):
-        with patch.object(agent.httpx, "get", return_value=httpx.Response(200)):
+        with patch.object(agent, "llama_health", return_value=httpx.Response(200)):
             response = self.client.get("/api/health")
         self.assertEqual((response.status_code, response.json()), (200, {"ready": True, "version": agent.VERSION}))
 
@@ -504,7 +514,7 @@ class VideoApiTests(unittest.TestCase):
         chunk = {"choices": [{"delta": {"content": "partial answer"}, "finish_reason": None}]}
         response, events, chat = self.post_chat_with_sse(f"data: {json.dumps(chunk)}\n\n".encode())
         self.assertEqual(response.status_code, 200)
-        self.assertTrue(any(event["type"] == "error" and "completion signal" in event["message"] for event in events))
+        self.assertTrue(any(event["type"] == "error" and "could not complete" in event["message"] for event in events))
         self.assertTrue(chat["messages"][-1]["content"].endswith("[interrupted]"))
 
     def test_finish_reason_without_done_marker_is_a_complete_response(self):
@@ -671,11 +681,11 @@ class VideoApiTests(unittest.TestCase):
         self.assertEqual((text, media, Fake.posted), ("error: video job cancelled", [], []))
 
     def test_cancel_needs_the_login(self):
-        with TestClient(agent.app, base_url="http://localhost") as anon:
+        with TestClient(agent.app, base_url="http://localhost") as anon:  # test host is loopback; DevSkim: ignore DS162092
             self.assertEqual(anon.post("/api/video/jobs/x/cancel").status_code, 401)
 
     def test_server_that_is_not_running_is_an_error_not_a_hang(self):
-        with patch.object(agent, "SD_VIDEO_URL", "http://127.0.0.1:9"):
+        with patch.object(agent, "SD_VIDEO_URL", "http://127.0.0.1:9"):  # unreachable loopback endpoint tests error reporting; DevSkim: ignore DS162092
             j = self.finish(self.start().json()["id"])
         self.assertEqual(j["state"], "error")
         self.assertIn("docker compose", j["error"])

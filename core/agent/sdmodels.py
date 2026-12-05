@@ -17,7 +17,7 @@ import os
 import re
 import shutil
 import struct
-import subprocess
+import subprocess  # nosec B404
 import tempfile
 import threading
 import time
@@ -30,8 +30,8 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
 SD_DIR = Path(os.getenv("SD_MODELS_DIR", "/data/sdmodels"))  # ./sdmodels on the host; the sd containers see it as /models
-SD_URLS = {"image": os.getenv("SD_URL", "http://sd:1234"), "video": os.getenv("SD_VIDEO_URL", "http://sd-video:1234")}
-COG_URL = os.getenv("COGVIDEO_URL", "http://cogvideo:1234")  # compose service `cogvideo` (profile cogvideo)
+SD_URLS = {"image": os.getenv("SD_URL", "http://sd:1234"), "video": os.getenv("SD_VIDEO_URL", "http://sd-video:1234")}  # private Compose services; DevSkim: ignore DS137138
+COG_URL = os.getenv("COGVIDEO_URL", "http://cogvideo:1234")  # compose service `cogvideo`; DevSkim: ignore DS137138
 MB = models.MB
 
 # files: (Hugging Face repo, path inside it[, path under sdmodels/]); without the third item a file is saved as sdmodels/<last part of the
@@ -111,7 +111,15 @@ def preset(pid: str) -> dict:
 
 
 def dest(f: tuple) -> Path:
-    return SD_DIR / (f[2] if len(f) > 2 else f[1].rsplit("/", 1)[-1])
+    raw = f[2] if len(f) > 2 else f[1].rsplit("/", 1)[-1]
+    parts = raw.split("/")
+    if "\\" in raw or "\x00" in raw or not parts or any(part in ("", ".", "..") for part in parts) or ":" in parts[0]:
+        raise ValueError("model path must stay inside the models directory")
+    root = os.path.realpath(SD_DIR)
+    destination = os.path.realpath(os.path.join(root, *parts))
+    if not destination.startswith(root + os.sep):
+        raise ValueError("model path must stay inside the models directory")
+    return Path(destination)
 
 
 def active_file(p: dict) -> Path:
@@ -151,7 +159,6 @@ def restart_server(kind: str) -> None:
 
 # ---------- custom models from any Hugging Face repo (same families as the presets) ----------
 RESERVE_MB = 512
-REPO_RE = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
 # resident_mb: compute-buffer estimate when weights stream from disk; for CogVideoX and the checkpoint families it is added to the weights.
 # detect: a single-file checkpoint is recognised from the tensor names in its safetensors header (checkpoint_info), not from its file name.
 # The CogVideoX service reads one fixed folder, so another repo cannot sit next to the preset: it has a template (for its fit) but no customs.
@@ -205,8 +212,10 @@ async def vram_mb():
             if not _VRAM:
                 def read():
                     try:
-                        out = subprocess.run(["nvidia-smi", "--query-gpu=memory.total", "--format=csv,noheader,nounits"],
-                                             capture_output=True, text=True, timeout=5)
+                        # Fixed read-only hardware query; no shell and no request-controlled arguments.
+                        out = subprocess.run(  # nosec
+                            ["nvidia-smi", "--query-gpu=memory.total", "--format=csv,noheader,nounits"],
+                            capture_output=True, text=True, timeout=5)
                         return int(out.stdout.strip().splitlines()[0])
                     except (OSError, ValueError, IndexError, subprocess.SubprocessError):
                         return 0
@@ -224,7 +233,7 @@ def read_ram_mb():
             if ln.startswith("MemAvailable:"):
                 return int(ln.split()[1]) // 1024
     except (OSError, ValueError, IndexError):
-        pass
+        return None  # not Linux, or unreadable
     return None
 
 
@@ -309,6 +318,14 @@ def shell_unsafe(path: str) -> bool:
     and * ? [ ] would be expanded."""
     return any(c.isspace() or c in "*?[]" for c in path)
 
+
+def valid_repo(repo: str) -> bool:
+    parts = repo.split("/")
+    return (len(parts) == 2 and all(part not in ("", ".", "..") and len(part) <= 96
+                                    and all(c.isascii() and (c.isalnum() or c in "_.-") for c in part)
+                                    for part in parts))
+
+
 def custom_ok(p):
     if not isinstance(p, dict) or not p.get("custom") or p.get("family") not in TEMPLATES or p.get("engine"):
         return False
@@ -325,11 +342,14 @@ def custom_ok(p):
     for f in files:
         if not isinstance(f, (list, tuple)) or len(f) not in (2, 3) or not all(isinstance(x, str) for x in f):
             return False
-        if not REPO_RE.fullmatch(f[0]) or Path(f[1]).is_absolute() or ".." in Path(f[1]).parts:
+        if not valid_repo(f[0]) or Path(f[1]).is_absolute() or ".." in Path(f[1]).parts:
             return False
         if len(f) > 2 and (Path(f[2]).is_absolute() or ".." in Path(f[2]).parts):
             return False
-        if not inside_sd(dest(f)):
+        try:
+            if not inside_sd(dest(f)):
+                return False
+        except (OSError, RuntimeError, ValueError):
             return False
     return True
 
@@ -355,7 +375,7 @@ load_custom()
 def clean_repo(repo):
     repo = re.sub(r"^https?://huggingface\.co/", "", repo.strip())
     repo = repo.split("/tree/", 1)[0].split("/resolve/", 1)[0].strip("/")
-    if not REPO_RE.fullmatch(repo):
+    if not valid_repo(repo):
         raise HTTPException(400, "use a Hugging Face repo as owner/repo")
     return repo
 
@@ -597,6 +617,10 @@ class IdBody(BaseModel):
     id: str
 
 
+def file_name(f: tuple) -> str:
+    return f[2] if len(f) > 2 else f[1].rsplit("/", 1)[-1]
+
+
 async def server_state(kind: str) -> dict:
     url = COG_URL if kind == "video" and cog_active() else SD_URLS[kind]
     try:
@@ -614,7 +638,7 @@ async def view(p: dict) -> dict:
         try:
             infs = await models.cached(("sd-info", p["id"]), 600, lambda: infos(p))
         except (HTTPException, httpx.HTTPError):
-            pass
+            infs = None  # the sizes stay unknown
     sizes = [dest(f).stat().st_size if h else (infs[i]["size"] if infs else None) for i, (f, h) in enumerate(zip(p["files"], have))]
     total = None if None in sizes else sum(sizes)
     run = RUN.get(p["id"], {})
@@ -625,7 +649,7 @@ async def view(p: dict) -> dict:
     if fit:
         badge = f" [{VERDICT_WORD[fit['verdict']]}, {fit['vram_mb'] // 1024} GB VRAM, {fit['basis']}]"
     return {"id": p["id"], "kind": p["kind"], "name": p["name"] + badge, "note": p["note"], "fit": fit,
-            "files": [{"name": dest(f).relative_to(SD_DIR).as_posix(), "have": h} for f, h in zip(p["files"], have)],
+            "files": [{"name": file_name(f), "have": h} for f, h in zip(p["files"], have)],
             "size_mb": None if total is None else round(total / MB), "ready": all(have), "active": all(have) and is_active(p),
             "state": run.get("state"), "done": run.get("done", 0), "total": run.get("total"), "message": run.get("message"),
             "disk_ok": left is None or free >= left / MB + 1024}

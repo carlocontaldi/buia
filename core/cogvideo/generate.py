@@ -11,8 +11,10 @@ The model fixes the format: 720x480, 49 frames at 8 fps (6 s), prompts of at mos
 import gc
 import json
 import os
-import subprocess
+import re
+import subprocess  # nosec B404
 import sys
+import tempfile
 from pathlib import Path
 
 MODEL = Path(os.getenv("COG_MODEL_DIR", "/models/CogVideoX-2b"))  # the folder the Settings panel downloads (sdmodels/CogVideoX-2b)
@@ -76,34 +78,76 @@ def render(pos, neg, steps: int, seed: int, device: str = "cuda", guidance: floa
 def write_webm(frames, path: Path) -> None:
     import imageio_ffmpeg
 
+    base = os.path.realpath(tempfile.gettempdir())
+    output = os.path.realpath(path)
+    name = os.path.basename(output)
+    if os.path.dirname(output) != base or not re.fullmatch(r"[0-9a-f]{32}\.webm", name):
+        raise ValueError("job output must be a generated file in the temporary directory")
+    output = os.path.join(base, name)
+
     n, h, w, _ = frames.shape
-    cmd = [imageio_ffmpeg.get_ffmpeg_exe(), "-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{w}x{h}",
-           "-r", str(FPS), "-i", "-", "-c:v", "libvpx-vp9", "-pix_fmt", "yuv420p", "-b:v", "0", "-crf", "30", str(path)]
-    subprocess.run(cmd, input=frames.tobytes(), check=True)
+    # ffmpeg writes into a private folder this process makes, so no part of its command line comes from the job file;
+    # the finished video then replaces the checked output name in one step.
+    with tempfile.TemporaryDirectory(dir=base) as work:
+        scratch = os.path.join(work, "video.webm")
+        cmd = [imageio_ffmpeg.get_ffmpeg_exe(), "-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{w}x{h}",
+               "-r", str(FPS), "-i", "-", "-c:v", "libvpx-vp9", "-pix_fmt", "yuv420p", "-b:v", "0", "-crf", "30", scratch]
+        subprocess.run(cmd, input=frames.tobytes(), check=True)  # nosec
+        os.replace(scratch, output)
+
+
+def generated(name: str) -> str:
+    """Path in the temp folder of a generated job file (32 hex digits + .json or .webm); ValueError for anything else."""
+    base = os.path.realpath(tempfile.gettempdir())
+    full = os.path.realpath(os.path.join(base, name))
+    if not re.fullmatch(r"[0-9a-f]{32}\.(json|webm)", name):
+        raise ValueError("job file must be a generated file in the temporary directory")
+    if not full.startswith(base + os.sep):
+        raise ValueError("job file must be a generated file in the temporary directory")
+    return full
 
 
 def run(job: dict, device: str = "cuda") -> None:
+    out = generated(os.path.basename(str(job["out"])))  # the supplied name only picks a generated file of the temp folder
+    if os.path.dirname(os.path.realpath(str(job["out"]))) != os.path.dirname(out) or not out.endswith(".webm"):
+        raise ValueError("job output must be a generated file in the temporary directory")
     import torch
 
     if device == "cuda" and not torch.cuda.is_available():
         raise RuntimeError("no GPU visible in the cogvideo container (check the NVIDIA driver and Docker Desktop's WSL2 backend)")
     def say(phase: str, step: int = 0, steps: int = 0) -> None:
-        report(job["out"], phase, step, steps)
+        report(out, phase, step, steps)
 
     say("text")
     pos, neg = embed(job["prompt"], job.get("negative", ""))
     gc.collect()  # the text encoder is out of scope here: give its 9.5 GB back before the transformer loads
     frames = render(pos, neg, job["steps"], job["seed"], device, job.get("guidance", GUIDANCE), say)
     say("saving")
-    write_webm(frames, Path(job["out"]))
+    write_webm(frames, Path(out))
+
+
+def read_job(path: str) -> dict:
+    supplied = os.path.realpath(path)
+    if os.path.dirname(supplied) != os.path.realpath(tempfile.gettempdir()):
+        raise ValueError("job file must be a generated file in the temporary directory")
+    job_file = generated(os.path.basename(supplied))
+    if not job_file.endswith(".json"):
+        raise ValueError("job file must be a generated file in the temporary directory")
+    with open(job_file, encoding="utf-8") as f:
+        job = json.load(f)
+    if not isinstance(job, dict) or not isinstance(job.get("out"), str) or job["out"] != os.path.splitext(path)[0] + ".webm":
+        raise ValueError("job output path does not match the job file")
+    return job
 
 
 if __name__ == "__main__":
-    job = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+    job = None
+    error_path = None
     try:
+        job = read_job(sys.argv[1])
+        error_path = generated(os.path.basename(job["out"])) + ".error"
         run(job)
     except Exception as e:  # the server shows this message to the agent
-        err = Path(job["out"] + ".error")
-        err.parent.mkdir(parents=True, exist_ok=True)
-        err.write_text(f"{type(e).__name__}: {e}"[:500], encoding="utf-8")
+        if error_path:
+            Path(error_path).write_text(f"{type(e).__name__}: {e}"[:500], encoding="utf-8")
         sys.exit(1)

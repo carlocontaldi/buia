@@ -18,7 +18,7 @@ COOKIE = "buia_session"
 SESSION_SECONDS = 30 * 86400
 OPEN = {"/api/login", "/api/health"}  # reachable without a session: the login itself and the installer's readiness check
 MAX_FAILS, LOCK_SECONDS = 5, 60  # after 5 wrong passwords in a row, every attempt is refused for a minute
-fails, locked_until = 0, 0.0
+lockout = {"fails": 0, "until": 0.0}  # wrong passwords in a row; time until which logins are refused
 
 
 def password() -> str:
@@ -62,19 +62,18 @@ class Login(BaseModel):
 
 @router.post("/login")
 async def login(body: Login, request: Request):
-    global fails, locked_until
     pwd = password()
     if not pwd:
         raise HTTPException(503, "BUIA_PASSWORD is not set in .env. Run the installer (setup.cmd on Windows, setup.sh on Linux: it creates one), then reload this page.")
-    if time.time() < locked_until:
+    if time.time() < lockout["until"]:
         raise HTTPException(429, "too many wrong passwords; wait a minute")
     if not hmac.compare_digest(body.password.encode(), pwd.encode()):
-        fails += 1
-        if fails >= MAX_FAILS:
-            fails, locked_until = 0, time.time() + LOCK_SECONDS
+        lockout["fails"] += 1
+        if lockout["fails"] >= MAX_FAILS:
+            lockout["fails"], lockout["until"] = 0, time.time() + LOCK_SECONDS
         await asyncio.sleep(1)  # slows guessing down
         raise HTTPException(401, "wrong password")
-    fails = 0
+    lockout["fails"] = 0
     resp = JSONResponse({"ok": True})
     # SameSite=Strict also keeps other sites from making the browser send this cookie, so no separate CSRF token is needed.
     # Secure only over https (Tailscale Serve sets X-Forwarded-Proto): on http://127.0.0.1 some browsers would drop a Secure cookie.

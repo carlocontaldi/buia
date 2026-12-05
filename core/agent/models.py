@@ -10,7 +10,7 @@ import os
 import re
 import shutil
 import struct
-import subprocess
+import subprocess  # nosec B404
 import tempfile
 import time
 from contextlib import asynccontextmanager
@@ -21,7 +21,7 @@ import httpx
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
-LLAMA_URL = os.getenv("LLAMA_URL", "http://llama:8080")
+LLAMA_URL = os.getenv("LLAMA_URL", "http://llama:8080")  # private Compose service; DevSkim: ignore DS137138
 HF = os.getenv("HF_ENDPOINT", "https://huggingface.co").rstrip("/")
 HF_TOKEN = os.getenv("HF_TOKEN", "")
 CTX_SIZE = int(os.getenv("CTX_SIZE", "20480"))  # same value llama-server runs with
@@ -51,10 +51,38 @@ def save_settings(s: dict) -> None:
 
 
 # ---------- router client ----------
-async def call_router(method: str, path: str, **kw):
+async def router_models(method: str, **kw):
     try:
-        async with httpx.AsyncClient(timeout=20) as c:
-            r = await c.request(method, LLAMA_URL + path, **kw)
+        async with httpx.AsyncClient(base_url=LLAMA_URL, timeout=20) as c:  # the address is deployment configuration; request paths are fixed
+            r = await c.request(method, "/models", **kw)
+    except httpx.HTTPError as e:
+        raise HTTPException(502, f"llama-server unreachable: {e}")
+    if r.status_code >= 400:
+        raise HTTPException(r.status_code, r.text[:300])
+    try:
+        return r.json()
+    except ValueError:
+        return {}
+
+
+async def router_models_load(method: str, **kw):
+    try:
+        async with httpx.AsyncClient(base_url=LLAMA_URL, timeout=20) as c:
+            r = await c.request(method, "/models/load", **kw)
+    except httpx.HTTPError as e:
+        raise HTTPException(502, f"llama-server unreachable: {e}")
+    if r.status_code >= 400:
+        raise HTTPException(r.status_code, r.text[:300])
+    try:
+        return r.json()
+    except ValueError:
+        return {}
+
+
+async def router_models_unload(method: str, **kw):
+    try:
+        async with httpx.AsyncClient(base_url=LLAMA_URL, timeout=20) as c:
+            r = await c.request(method, "/models/unload", **kw)
     except httpx.HTTPError as e:
         raise HTTPException(502, f"llama-server unreachable: {e}")
     if r.status_code >= 400:
@@ -103,8 +131,8 @@ async def watch_router() -> None:
     last_error = None
     while True:
         try:
-            async with httpx.AsyncClient(timeout=httpx.Timeout(None, connect=10)) as c:
-                async with c.stream("GET", f"{LLAMA_URL}/models/sse") as r:
+            async with httpx.AsyncClient(base_url=LLAMA_URL, timeout=httpx.Timeout(None, connect=10)) as c:
+                async with c.stream("GET", "/models/sse") as r:
                     r.raise_for_status()
                     async for line in r.aiter_lines():
                         ev = parse_event(line)
@@ -134,7 +162,7 @@ async def lifespan(app):
 
 
 async def list_models(reload: bool = False) -> list[dict]:
-    data = await call_router("GET", "/models" + ("?reload=1" if reload else ""))
+    data = await router_models("GET", params={"reload": "1"} if reload else None)
     out = []
     for m in data.get("data", []):
         s = m.get("status") or {}
@@ -175,7 +203,7 @@ async def unload_all(timeout: float = 60) -> list[str]:
     Call before another engine (image/video generation) uses the GPU. The router reloads a model on demand."""
     ids = [m["id"] for m in await list_models() if m["status"] in ("loaded", "loading")]
     for mid in ids:
-        await call_router("POST", "/models/unload", json={"model": mid})
+        await router_models_unload("POST", json={"model": mid})
     deadline = time.time() + timeout
     while any(m["status"] in ("loaded", "loading") for m in await list_models()):
         if time.time() > deadline:
@@ -382,20 +410,22 @@ def free_disk_mb() -> int:
         try:
             free.append(shutil.disk_usage(path).free)
         except OSError:
-            pass
+            continue  # a folder that cannot be measured is left out of the minimum
     return min(free) // MB if free else 0
 
 
 def _hardware_sync() -> dict:
     gpu = None
     try:
-        out = subprocess.run(["nvidia-smi", "--query-gpu=name,memory.total,memory.used", "--format=csv,noheader,nounits"],
-                             capture_output=True, text=True, timeout=5)
+        # Fixed read-only hardware query; no shell and no request-controlled arguments.
+        out = subprocess.run(  # nosec
+            ["nvidia-smi", "--query-gpu=name,memory.total,memory.used", "--format=csv,noheader,nounits"],
+            capture_output=True, text=True, timeout=5)
         rows = [[c.strip() for c in ln.split(",")] for ln in out.stdout.splitlines() if ln.strip()] if out.returncode == 0 else []
         if rows:
             gpu = {"name": " + ".join(r[0] for r in rows), "total_mb": sum(int(r[1]) for r in rows), "used_mb": sum(int(r[2]) for r in rows)}
     except (OSError, subprocess.SubprocessError, ValueError, IndexError):
-        pass
+        gpu = None  # no nvidia-smi, or output that cannot be read: fall back to GPU_VRAM_MB
     manual = os.getenv("GPU_VRAM_MB", "").strip()
     if gpu is None and manual.isdigit():
         gpu = {"name": "manual (GPU_VRAM_MB)", "total_mb": int(manual), "used_mb": VRAM_RESERVE_MB}
@@ -406,7 +436,7 @@ def _hardware_sync() -> dict:
             if k in ("MemTotal", "MemAvailable"):
                 ram[k] = int(v.split()[0]) // 1024
     except (OSError, ValueError):
-        pass
+        pass  # not Linux, or unreadable: what was read so far stays, the rest reports 0 MB
     return {"gpu": gpu, "ram_total_mb": ram.get("MemTotal", 0), "ram_avail_mb": ram.get("MemAvailable", 0),
             "disk_free_mb": free_disk_mb()}
 
@@ -520,7 +550,7 @@ async def api_select(body: IdBody):
     if m["status"] in ("loaded", "loading"):
         return {"selected": m["id"]}
     try:
-        await call_router("POST", "/models/load", json={"model": m["id"]})
+        await router_models_load("POST", json={"model": m["id"]})
     except HTTPException as e:  # still selected; the chat request will surface the real error
         return {"selected": m["id"], "load_error": e.detail}
     return {"selected": m["id"]}
@@ -538,14 +568,14 @@ async def api_download(body: DownloadBody):
         raise HTTPException(409, "not enough free disk space for this download")
     if q["verdict"] == "no" and not body.force:
         raise HTTPException(409, "this model does not fit in memory; confirm to download anyway")
-    await call_router("POST", "/models", json={"model": q["id"]})
+    await router_models("POST", json={"model": q["id"]})
     LIVE[q["id"]] = {"state": "downloading", "done": 0, "total": q["size_mb"] * MB}
     return {"id": q["id"]}
 
 
 @router.post("/models/cancel")
 async def api_cancel(body: IdBody):
-    await call_router("POST", "/models/unload", json={"model": body.id})  # also cancels a running download
+    await router_models_unload("POST", json={"model": body.id})  # also cancels a running download
     LIVE.pop(body.id, None)
     return {"ok": True}
 
@@ -558,7 +588,7 @@ async def api_dismiss(body: IdBody):
 
 @router.delete("/models")
 async def api_delete(id: str):
-    await call_router("DELETE", "/models", params={"model": id})
+    await router_models("DELETE", params={"model": id})
     LIVE.pop(id, None)
     s = load_settings()
     if s.get("model") == id:

@@ -10,15 +10,12 @@ import sys
 import tempfile
 import types
 import unittest
+import unittest.mock
 from pathlib import Path
-from unittest import mock
 
-try:
-    import fastapi  # noqa: F401
-    import httpx    # noqa: F401
-    HAVE = True
-except ImportError:
-    HAVE = False
+HAVE = all(importlib.util.find_spec(m) for m in ("fastapi", "httpx"))
+if HAVE:
+    import httpx
 
 
 def load_sdmodels():
@@ -31,7 +28,7 @@ def load_sdmodels():
     path = Path(__file__).resolve().parents[1] / "agent" / "sdmodels.py"
     spec = importlib.util.spec_from_file_location("sdmodels_custom_under_test", path)
     mod = importlib.util.module_from_spec(spec)
-    with mock.patch.dict(sys.modules, {"models": stub}):
+    with unittest.mock.patch.dict(sys.modules, {"models": stub}):
         spec.loader.exec_module(mod)
     return mod
 
@@ -70,7 +67,7 @@ class CustomModels(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.tmp = tempfile.TemporaryDirectory()
-        cls.env = mock.patch.dict(os.environ, {"SD_MODELS_DIR": cls.tmp.name, "GPU_VRAM_MB": "8192"})
+        cls.env = unittest.mock.patch.dict(os.environ, {"SD_MODELS_DIR": cls.tmp.name, "GPU_VRAM_MB": "8192"})
         cls.env.start()
         cls.sd = load_sdmodels()
 
@@ -114,10 +111,29 @@ class CustomModels(unittest.TestCase):
                 self.sd.clean_path(path)
             self.assertEqual(e.exception.status_code, 400)
 
+    def test_destination_rejects_paths_outside_the_models_directory(self):
+        with tempfile.TemporaryDirectory() as models_dir, tempfile.TemporaryDirectory() as outside_dir:
+            with unittest.mock.patch.object(self.sd, "SD_DIR", Path(models_dir)):
+                for relative in ("../outside.gguf", str(Path(models_dir).parent / "outside.gguf"),
+                                 r"..\..\outside.gguf", r"C:\outside.gguf"):
+                    with self.subTest(relative=relative), self.assertRaises(ValueError):
+                        self.sd.dest(("repo/model", "model.gguf", relative))
+                try:
+                    (Path(models_dir) / "escape").symlink_to(outside_dir, target_is_directory=True)
+                except OSError:
+                    self.skipTest("this account cannot create symlinks")
+                with self.assertRaises(ValueError):
+                    self.sd.dest(("repo/model", "model.gguf", "escape/model.gguf"))
+
+    def test_repo_names_reject_long_or_non_ascii_components(self):
+        for repo in ("-" * 100 + "/model", "owner/" + "x" * 97, "ownér/model", "../model", "owner/.."):
+            with self.subTest(repo=repo), self.assertRaises(self.sd.HTTPException):
+                self.sd.clean_repo(repo)
+
     def test_saved_custom_model_with_an_unsafe_path_is_kept_but_not_started(self):
         unsafe = self.sd.make_custom("someone/repo", "folder/model file.gguf", "wan21-t2v-1.3b")
-        with tempfile.TemporaryDirectory() as models_dir, mock.patch.object(self.sd, "SD_DIR", Path(models_dir)), \
-                mock.patch.object(self.sd, "PRESETS", [*self.sd.PRESETS, unsafe]):
+        with tempfile.TemporaryDirectory() as models_dir, unittest.mock.patch.object(self.sd, "SD_DIR", Path(models_dir)), \
+                unittest.mock.patch.object(self.sd, "PRESETS", [*self.sd.PRESETS, unsafe]):
             self.assertTrue(self.sd.custom_ok(unsafe))  # an entry with such a path (hand-edited custom.json): not dropped from custom.json by the next save
             for f in unsafe["files"]:
                 self.sd.dest(f).parent.mkdir(parents=True, exist_ok=True)
@@ -133,7 +149,7 @@ class CustomModels(unittest.TestCase):
         base_files = self.sd.preset("cogvideox-2b")["files"]
         tree = [{"type": "file", "path": f[1], "size": 10} for f in base_files]
         async def fake_tree(repo): return tree
-        with mock.patch.object(self.sd, "repo_tree", fake_tree):
+        with unittest.mock.patch.object(self.sd, "repo_tree", fake_tree):
             with self.assertRaises(self.sd.HTTPException) as e:
                 asyncio.run(self.sd.api_check(self.sd.RepoBody(repo="mirror/CogVideoX-2b")))
             self.assertEqual(e.exception.status_code, 400)
@@ -193,7 +209,7 @@ class CustomModels(unittest.TestCase):
                 {"type": "file", "path": "other_unknown.safetensors", "lfs": {"size": 7000 * MB}}]
         async def fake_tree(repo): return tree
         async def fake_ckpt(repo, path): return self.sd.checkpoint_info(fake_header("sdxl")) if path == "juggernaut_final.safetensors" else None
-        with mock.patch.object(self.sd, "repo_tree", fake_tree), mock.patch.object(self.sd, "checkpoint_of", fake_ckpt):
+        with unittest.mock.patch.object(self.sd, "repo_tree", fake_tree), unittest.mock.patch.object(self.sd, "checkpoint_of", fake_ckpt):
             chk = asyncio.run(self.sd.api_check(self.sd.RepoBody(repo="someone/jugg")))
             self.assertEqual([f["family"] for f in chk["families"]], ["sdxl"])
             v = chk["families"][0]["variants"][0]
@@ -216,7 +232,7 @@ class CustomModels(unittest.TestCase):
         tree = [{"type": "file", "path": "sd_xl_turbo_1.0_fp16.safetensors", "lfs": {"size": 6600 * 1024 * 1024}}]
         async def fake_tree(repo): return tree
         async def fake_ckpt(repo, path): return self.sd.checkpoint_info(fake_header("sdxl"))
-        with mock.patch.object(self.sd, "repo_tree", fake_tree), mock.patch.object(self.sd, "checkpoint_of", fake_ckpt):
+        with unittest.mock.patch.object(self.sd, "repo_tree", fake_tree), unittest.mock.patch.object(self.sd, "checkpoint_of", fake_ckpt):
             v = asyncio.run(self.sd.api_check(self.sd.RepoBody(repo="stabilityai/sdxl-turbo")))["families"][0]["variants"][0]
             self.assertIn("distilled", v["warning"])
 
@@ -231,7 +247,7 @@ class CustomModels(unittest.TestCase):
             return httpx.Response(206, content=blob[int(rng[0]):int(rng[1]) + 1])
         real = httpx.AsyncClient
         factory = lambda **kw: real(transport=httpx.MockTransport(handler), **kw)
-        with mock.patch.object(self.sd.httpx, "AsyncClient", factory):
+        with unittest.mock.patch.object(self.sd.httpx, "AsyncClient", factory):
             info = asyncio.run(self.sd.read_checkpoint("someone/sd15", "v1-5-pruned-emaonly.safetensors"))
             self.assertEqual(info["family"], "sd15")
             self.assertEqual(seen, ["bytes=0-1048575"])       # one request: the header fits in the first MB
@@ -245,7 +261,7 @@ class CustomModels(unittest.TestCase):
             with self.assertRaises(ValueError):
                 asyncio.run(self.sd.read_checkpoint("someone/bad", "x.safetensors"))
         async def boom(repo, path): raise httpx.ConnectError("offline")
-        with mock.patch.object(self.sd, "read_checkpoint", boom):
+        with unittest.mock.patch.object(self.sd, "read_checkpoint", boom):
             self.assertIsNone(asyncio.run(self.sd.checkpoint_of("someone/sd15", "x.safetensors")))
 
     def test_load_custom_validates_info(self):
@@ -259,7 +275,7 @@ class CustomModels(unittest.TestCase):
                 {"type": "file", "path": "README.md", "size": 10}]
         async def fake_tree(repo): return tree
         async def no_infos(p): raise self.sd.HTTPException(502, "offline")
-        with mock.patch.object(self.sd, "repo_tree", fake_tree), mock.patch.object(self.sd, "infos", no_infos):
+        with unittest.mock.patch.object(self.sd, "repo_tree", fake_tree), unittest.mock.patch.object(self.sd, "infos", no_infos):
             chk = asyncio.run(self.sd.api_check(self.sd.RepoBody(repo="https://huggingface.co/someone/Wan2.1-T2V-1.3B-GGUF")))
             self.assertEqual(chk["repo"], "someone/Wan2.1-T2V-1.3B-GGUF")
             self.assertEqual(chk["families"][0]["family"], "wan21-t2v-1.3b")
@@ -285,7 +301,7 @@ class CustomModels(unittest.TestCase):
             async def no_download(p, infs, run):
                 return None
 
-            with mock.patch.object(self.sd, "infos", delayed_infos), mock.patch.object(self.sd, "fetch_all", no_download):
+            with unittest.mock.patch.object(self.sd, "infos", delayed_infos), unittest.mock.patch.object(self.sd, "fetch_all", no_download):
                 first = asyncio.create_task(self.sd.api_download(self.sd.IdBody(id="wan21-t2v-1.3b")))
                 await entered.wait()
                 try:
@@ -302,8 +318,8 @@ class CustomModels(unittest.TestCase):
                 self.assertEqual(calls, 1)
 
         with tempfile.TemporaryDirectory() as models_dir, \
-                mock.patch.object(self.sd, "SD_DIR", Path(models_dir)), \
-                mock.patch.object(self.sd.shutil, "disk_usage", return_value=types.SimpleNamespace(free=10**12)):
+                unittest.mock.patch.object(self.sd, "SD_DIR", Path(models_dir)), \
+                unittest.mock.patch.object(self.sd.shutil, "disk_usage", return_value=types.SimpleNamespace(free=10**12)):
             asyncio.run(scenario())
 
     def test_load_custom_rejects_traversal(self):

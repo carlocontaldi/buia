@@ -7,12 +7,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-try:
-    import fastapi  # noqa: F401
-    import httpx    # noqa: F401
-    HAVE = True
-except ImportError:
-    HAVE = False
+HAVE = all(importlib.util.find_spec(m) for m in ("fastapi", "httpx"))
 
 AGENT = Path(__file__).resolve().parents[1] / "agent"
 GB = 1000 ** 3

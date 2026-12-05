@@ -59,6 +59,15 @@ class FakeGenerate:
 
 
 class CheckTests(unittest.TestCase):
+    def test_job_paths_reject_ids_that_could_escape_the_temp_directory(self):
+        for jid in ("../outside", "A" * 32, "x" * 33):
+            with self.subTest(jid=jid), self.assertRaisesRegex(ValueError, "job id"):
+                server.job_path(jid, ".webm")
+
+    def test_job_paths_reject_unexpected_suffixes(self):
+        with self.assertRaisesRegex(ValueError, "suffix"):
+            server.job_path("a" * 32, ".webm.error")
+
     def test_valid_request_gets_defaults(self):
         job, why = server.check({"prompt": "  a quiet forest  "})
         self.assertEqual(why, "")
@@ -107,6 +116,44 @@ class ReportTests(unittest.TestCase):
     def test_report_never_fails_the_job(self):
         generate.report("/nonexistent-folder/job.webm", "text")
 
+    def test_generate_rejects_output_paths_outside_its_job_temp_directory(self):
+        with tempfile.TemporaryDirectory() as d, patch.object(generate.tempfile, "gettempdir", return_value=d):
+            with self.assertRaisesRegex(ValueError, "temporary directory"):
+                generate.run({"out": str(Path(d) / "arbitrary.webm")})
+
+    def test_job_file_and_output_must_be_generated_uuid_paths(self):
+        with tempfile.TemporaryDirectory() as d, patch.object(generate.tempfile, "gettempdir", return_value=d):
+            with self.assertRaisesRegex(ValueError, "job file"):
+                generate.read_job(str(Path(d) / "arbitrary.json"))
+            job_path = Path(d) / ("a" * 32 + ".json")
+            job_path.write_text(json.dumps({"out": str(Path(d).parent / "outside.webm")}), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "output path"):
+                generate.read_job(str(job_path))
+
+    def test_valid_generated_job_paths_are_accepted(self):
+        with tempfile.TemporaryDirectory() as d, patch.object(generate.tempfile, "gettempdir", return_value=d):
+            job_path = Path(d) / ("a" * 32 + ".json")
+            job = {"prompt": "x", "out": str(Path(d) / ("a" * 32 + ".webm"))}
+            job_path.write_text(json.dumps(job), encoding="utf-8")
+            self.assertEqual(generate.read_job(str(job_path)), job)
+
+    def test_valid_generated_job_paths_accept_a_temp_directory_alias(self):
+        with tempfile.TemporaryDirectory() as d:
+            temp = Path(d)
+            alias = temp.parent / f"{temp.name}-alias"
+            try:
+                alias.symlink_to(temp, target_is_directory=True)
+            except OSError:
+                self.skipTest("this account cannot create symlinks")
+            try:
+                with patch.object(generate.tempfile, "gettempdir", return_value=d):
+                    job_path = alias / ("a" * 32 + ".json")
+                    job = {"prompt": "x", "out": str(alias / ("a" * 32 + ".webm"))}
+                    job_path.write_text(json.dumps(job), encoding="utf-8")
+                    self.assertEqual(generate.read_job(str(job_path)), job)
+            finally:
+                alias.unlink(missing_ok=True)
+
 
 class ApiTests(unittest.TestCase):
     def setUp(self):
@@ -116,14 +163,14 @@ class ApiTests(unittest.TestCase):
         for p in (patch.object(server.tempfile, "gettempdir", return_value=tmp.name), patch.object(server, "JOBS", {}), patch.object(server, "JOB_FILES", {}), patch.object(server, "PROCS", {})):
             p.start()
             self.addCleanup(p.stop)
-        self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), server.Handler)
+        self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), server.Handler)  # test server binds loopback only; DevSkim: ignore DS162092
         self.port = self.httpd.server_port
         threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
         self.addCleanup(self.httpd.server_close)
         self.addCleanup(self.httpd.shutdown)
 
     def request(self, method, path, body=None):
-        c = HTTPConnection("127.0.0.1", self.port, timeout=10)
+        c = HTTPConnection("127.0.0.1", self.port, timeout=10)  # test client connects to loopback only; DevSkim: ignore DS162092
         c.request(method, path, json.dumps(body) if body is not None else None, {"Content-Type": "application/json"})
         r = c.getresponse()
         return r.status, r.getheader("Content-Type"), r.read()
@@ -138,7 +185,7 @@ class ApiTests(unittest.TestCase):
             if job["status"] != "running":
                 return jid, job
             time.sleep(0.05)
-        self.fail("the job did not finish")
+        raise AssertionError("the job did not finish")
 
     def test_finished_video_is_downloaded_from_result_url(self):
         with patch.object(server.subprocess, "Popen", FakeGenerate()):
@@ -234,7 +281,7 @@ class ApiTests(unittest.TestCase):
             if job["status"] == status:
                 return job
             time.sleep(0.02)
-        self.fail(f"the job never became {status}")
+        raise AssertionError(f"the job never became {status}")
 
     def test_cancel_stops_a_running_job_and_frees_the_server(self):
         fake = FakeGenerate(gate=threading.Event())  # never opened: only terminate() ends it
@@ -311,7 +358,7 @@ class ApiTests(unittest.TestCase):
             jid, _ = self.make_video()
             s = socket.socket()
             s.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
-            s.connect(("127.0.0.1", self.port))
+            s.connect(("127.0.0.1", self.port))  # test uses a loopback socket; DevSkim: ignore DS162092
             self.addCleanup(s.close)
             s.sendall(f"GET /sdcpp/v1/jobs/{jid}/result HTTP/1.1\r\nHost: x\r\n\r\n".encode())
             time.sleep(0.5)  # the server is now stuck writing to this client

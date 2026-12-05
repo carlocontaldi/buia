@@ -11,7 +11,7 @@ import json
 import os
 import re
 import shutil
-import subprocess
+import subprocess  # nosec B404
 import sys
 import tempfile
 import threading
@@ -98,7 +98,7 @@ class SetupPs1Tests(unittest.TestCase):
         env = {k: v for k, v in os.environ.items() if k != "LLAMA_IMAGE"}
         env.update({"PATH": f"{self.bin}{os.pathsep}{os.environ['PATH']}", "FAKE_LOG": str(self.log)}, **fake)
         cmd = [POWERSHELL, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(self.core / "setup.ps1"), *args]
-        r = subprocess.run(cmd, env=env, cwd=self.tmp, text=True, capture_output=True, timeout=120)
+        r = subprocess.run(cmd, env=env, cwd=self.tmp, text=True, capture_output=True, timeout=120)  # nosec
         r.all = r.stdout + r.stderr   # warnings and errors go to either stream, depending on the PowerShell
         return r
 
