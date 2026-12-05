@@ -78,10 +78,17 @@ def render(pos, neg, steps: int, seed: int, device: str = "cuda", guidance: floa
 def write_webm(frames, path: Path) -> None:
     import imageio_ffmpeg
 
+    base = os.path.realpath(tempfile.gettempdir())
+    output = os.path.realpath(path)
+    name = os.path.basename(output)
+    if os.path.dirname(output) != base or not re.fullmatch(r"[0-9a-f]{32}\.webm", name):
+        raise ValueError("job output must be a generated file in the temporary directory")
+    output = os.path.join(base, name)
+
     n, h, w, _ = frames.shape
     cmd = [imageio_ffmpeg.get_ffmpeg_exe(), "-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{w}x{h}",
-           "-r", str(FPS), "-i", "-", "-c:v", "libvpx-vp9", "-pix_fmt", "yuv420p", "-b:v", "0", "-crf", "30", str(path)]
-    # ffmpeg path and arguments are generated locally.
+           "-r", str(FPS), "-i", "-", "-c:v", "libvpx-vp9", "-pix_fmt", "yuv420p", "-b:v", "0", "-crf", "30", output]
+    # ffmpeg path and fixed arguments are generated locally; output is restricted above.
     subprocess.run(cmd, input=frames.tobytes(), check=True)  # nosec
 
 

@@ -58,6 +58,10 @@ class UnderTests(unittest.TestCase):
 
 
 class ModelPathTests(unittest.TestCase):
+    def test_model_file_names_are_relative_preset_paths(self):
+        self.assertEqual(sdmodels.file_name(("o/r", "models/model.gguf")), "model.gguf")
+        self.assertEqual(sdmodels.file_name(("o/r", "remote/model.gguf", "custom/sub/model.gguf")), "custom/sub/model.gguf")
+
     def test_model_paths_must_stay_inside_the_models_folder(self):
         with tempfile.TemporaryDirectory() as d, unittest.mock.patch.object(sdmodels, "SD_DIR", Path(d)):
             root = Path(d).resolve()
@@ -86,6 +90,27 @@ class CogVideoNameTests(unittest.TestCase):
             for bad in (good + ".txt", good.upper() + ".webm", "a" * 31 + ".webm", "../" + good + ".webm", "sub/" + good + ".json", good):
                 with self.subTest(bad=bad), self.assertRaises(ValueError):
                     generate.generated(bad)
+
+    def test_webm_writer_accepts_only_generated_outputs_in_the_temp_folder(self):
+        frames = unittest.mock.Mock()
+        frames.shape = (1, 2, 3, 3)
+        frames.tobytes.return_value = b"frames"
+        imageio_ffmpeg = unittest.mock.Mock()
+        imageio_ffmpeg.get_ffmpeg_exe.return_value = "ffmpeg"
+        name = "a" * 32 + ".webm"
+        with tempfile.TemporaryDirectory() as d, \
+                unittest.mock.patch.object(generate.tempfile, "gettempdir", return_value=d), \
+                unittest.mock.patch.dict(sys.modules, {"imageio_ffmpeg": imageio_ffmpeg}):
+            output = Path(d) / name
+            with unittest.mock.patch.object(generate.subprocess, "run") as run:
+                generate.write_webm(frames, output)
+            self.assertEqual(run.call_args.args[0][-1], str(output))
+
+            for bad in (Path(d) / "not-generated.webm", Path(d).parent / name):
+                with self.subTest(path=bad), unittest.mock.patch.object(generate.subprocess, "run") as run:
+                    with self.assertRaises(ValueError):
+                        generate.write_webm(None, bad)
+                    run.assert_not_called()
 
 
 class LockoutTests(unittest.TestCase):

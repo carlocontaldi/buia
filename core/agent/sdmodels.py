@@ -617,6 +617,10 @@ class IdBody(BaseModel):
     id: str
 
 
+def file_name(f: tuple) -> str:
+    return f[2] if len(f) > 2 else f[1].rsplit("/", 1)[-1]
+
+
 async def server_state(kind: str) -> dict:
     url = COG_URL if kind == "video" and cog_active() else SD_URLS[kind]
     try:
@@ -645,7 +649,7 @@ async def view(p: dict) -> dict:
     if fit:
         badge = f" [{VERDICT_WORD[fit['verdict']]}, {fit['vram_mb'] // 1024} GB VRAM, {fit['basis']}]"
     return {"id": p["id"], "kind": p["kind"], "name": p["name"] + badge, "note": p["note"], "fit": fit,
-            "files": [{"name": dest(f).relative_to(SD_DIR.resolve()).as_posix(), "have": h} for f, h in zip(p["files"], have)],
+            "files": [{"name": file_name(f), "have": h} for f, h in zip(p["files"], have)],
             "size_mb": None if total is None else round(total / MB), "ready": all(have), "active": all(have) and is_active(p),
             "state": run.get("state"), "done": run.get("done", 0), "total": run.get("total"), "message": run.get("message"),
             "disk_ok": left is None or free >= left / MB + 1024}
