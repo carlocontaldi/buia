@@ -68,7 +68,7 @@ def run_job(jid: str, body: dict) -> None:
                     JOBS[jid] = {"status": "completed", "result": result}
         else:
             msg = err.read_text(encoding="utf-8") if err.exists() else f"the generation process ended with code {rc}" + \
-                  (" (killed: probably out of memory, see README)" if rc in (-9, 137) else "")
+                  (" (killed: probably out of memory, CogVideoX needs about 12 GB of free RAM, see README)" if rc in (-9, 137) else "")
             with LOCK:
                 job = JOBS.get(jid)
                 if job is not None:

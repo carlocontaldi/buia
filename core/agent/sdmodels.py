@@ -47,7 +47,8 @@ PRESETS = [
              "--cfg-scale 1.0 --steps 8 --diffusion-fa --backend clip=cpu,diffusion=CUDA0,vae=CUDA0 "
              "--params-backend te=cpu,diffusion=disk,vae=disk --lora-model-dir /models/loras"},
     {"id": "wan21-t2v-1.3b", "kind": "video", "name": "Wan 2.1 T2V 1.3B (fp16)",
-     "note": "Text-to-video up to 512x512 and 33 frames on an 8 GB GPU. Text encoder umt5-xxl (Q4_K_S) runs on the CPU.",
+     "note": "Text-to-video up to 512x512 and 33 frames on an 8 GB GPU. Text encoder umt5-xxl (Q4_K_S) runs on the CPU. "
+             "On the Linux test PC (GTX 1650) it worked from the Video dashboard only, not from the chat.",
      "files": [("Comfy-Org/Wan_2.1_ComfyUI_repackaged", "split_files/diffusion_models/wan2.1_t2v_1.3B_fp16.safetensors"),
                ("Comfy-Org/Wan_2.1_ComfyUI_repackaged", "split_files/vae/wan_2.1_vae.safetensors"),
                ("city96/umt5-xxl-encoder-gguf", "umt5-xxl-encoder-Q4_K_S.gguf")],
@@ -56,7 +57,7 @@ PRESETS = [
              "--backend clip=cpu,diffusion=CUDA0,vae=CUDA0 --params-backend te=cpu,diffusion=disk,vae=disk"},
     {"id": "wan22-ti2v-5b", "kind": "video", "name": "Wan 2.2 TI2V 5B (Q4_K_M)",
      "note": "Text-to-video, 5B model with its own 16x compressing VAE; trained for 720p at 24 fps. Shares the umt5-xxl text encoder (CPU) with Wan 2.1. "
-             "Not measured on the 8 GB laptop yet.",
+             "Worked in the chat and in the Video dashboard on the Linux test PC (GTX 1650); speed and VRAM not measured yet.",
      "files": [("unsloth/Wan2.2-TI2V-5B-GGUF", "Wan2.2-TI2V-5B-Q4_K_M.gguf"),
                ("unsloth/Wan2.2-TI2V-5B-GGUF", "VAE/Wan2.2_VAE.safetensors"),
                ("city96/umt5-xxl-encoder-gguf", "umt5-xxl-encoder-Q4_K_S.gguf")],
@@ -66,7 +67,8 @@ PRESETS = [
              "--backend clip=cpu,diffusion=CUDA0,vae=CUDA0 --params-backend te=cpu,diffusion=disk,vae=disk"},
     {"id": "cogvideox-2b", "kind": "video", "engine": "cogvideo", "name": "CogVideoX 2B (Diffusers, fp16)",
      "note": "Text-to-video, always 720x480 and 6 s (49 frames at 8 fps), English prompts. Runs in the separate cogvideo service "
-             "(install with -CogVideo). The 9.5 GB text encoder runs on the CPU, so it needs about 12 GB of free RAM. About 200-250 s per video at 10 steps on the 8 GB laptop.",
+             "(install with -CogVideo). The 9.5 GB text encoder runs on the CPU, so it needs about 12 GB of free RAM. About 200-250 s per video at 10 steps on the 8 GB laptop. "
+             "It was killed (probably out of memory) on the Linux test PC (GTX 1650).",
      "files": [("zai-org/CogVideoX-2b", path, "CogVideoX-2b/" + path) for path in (
          "model_index.json", "scheduler/scheduler_config.json",
          "text_encoder/config.json", "text_encoder/model.safetensors.index.json",
