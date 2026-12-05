@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta
+      name="description"
+      content="BUIA is a local AI assistant for chat, notes, image generation, and video generation."
+    >
+    <meta name="theme-color" content="#07150f">
+    <title>BUIA — your local AI workshop</title>
+    <link rel="icon" href="assets/buia-logo-256.png" type="image/png">
+    <link rel="stylesheet" href="styles.css">
+  </head>
+  <body>
+    <header class="site-header">
+      <a class="brand" href="#top" aria-label="BUIA home">
+        <img src="assets/buia-logo-256.png" alt="" width="42" height="42">
+        <span>BUIA</span>
+      </a>
+      <nav aria-label="Main navigation">
+        <a href="#features">Features</a>
+        <a href="#getting-started">Get started</a>
+        <a class="nav-github" href="https://github.com/carlocontaldi/buia">GitHub <span aria-hidden="true">↗</span></a>
+      </nav>
+    </header>
+
+    <main id="top">
+      <section class="hero page-width" aria-labelledby="hero-title">
+        <div class="hero-copy">
+          <p class="eyebrow"><span class="status-dot"></span> A one-person AI workshop</p>
+          <h1 id="hero-title">Your AI.<br><span>At home.</span></h1>
+          <p class="hero-description">
+            Meet BUIA: a local, standalone assistant for thinking, making, and keeping your work close.
+          </p>
+          <div class="hero-actions">
+            <a class="button button-primary" href="#getting-started">Set it up <span aria-hidden="true">↓</span></a>
+            <a class="button button-secondary" href="https://github.com/carlocontaldi/buia">Explore the project <span aria-hidden="true">↗</span></a>
+          </div>
+          <p class="hero-note">Open source · Runs on your own hardware · No hosted assistant account</p>
+        </div>
+        <figure class="hero-art">
+          <img
+            src="assets/buia-banner.png"
+            alt="BUIA's green-themed chat interface with chat, image and video generation, notes, and web search."
+            width="1280"
+            height="720"
+          >
+          <figcaption><span class="status-dot"></span> Your workshop, running locally</figcaption>
+        </figure>
+      </section>
+
+      <section class="features page-width" id="features" aria-labelledby="features-title">
+        <div class="section-heading">
+          <p class="eyebrow">One assistant, your tools</p>
+          <h2 id="features-title">A little workshop for big ideas.</h2>
+          <p>Chat, create, and work with your own notes from one small web interface.</p>
+        </div>
+        <div class="feature-grid">
+          <article class="feature-card">
+            <span class="feature-icon" aria-hidden="true">✳</span>
+            <h3>Think it through</h3>
+            <p>Stream conversations with local language models, with optional web search when you need it.</p>
+          </article>
+          <article class="feature-card">
+            <span class="feature-icon" aria-hidden="true">▧</span>
+            <h3>Make something</h3>
+            <p>Generate images and videos with optional engines that run alongside your assistant.</p>
+          </article>
+          <article class="feature-card">
+            <span class="feature-icon" aria-hidden="true">⌘</span>
+            <h3>Keep your context</h3>
+            <p>Work with your notes and memory, and keep chat history as files on your machine.</p>
+          </article>
+          <article class="feature-card">
+            <span class="feature-icon" aria-hidden="true">⌂</span>
+            <h3>Reach it your way</h3>
+            <p>Use the web UI locally, or reach it from your phone over your own Tailscale network.</p>
+          </article>
+        </div>
+      </section>
+
+      <section class="getting-started page-width" id="getting-started" aria-labelledby="getting-started-title">
+        <div class="setup-intro">
+          <p class="eyebrow">Bring your own GPU</p>
+          <h2 id="getting-started-title">Make this machine your workshop.</h2>
+          <p>
+            BUIA is self-hosted software, not a hosted chat service. You’ll need an NVIDIA GPU, Docker, and Git.
+            The setup script checks your system, creates local configuration, and starts the services.
+          </p>
+          <a class="text-link" href="https://github.com/carlocontaldi/buia#install">Read the complete installation guide <span aria-hidden="true">↗</span></a>
+        </div>
+        <div class="setup-options">
+          <div class="setup-card">
+            <div class="setup-label"><span class="platform-mark">W</span><h3>Windows 11</h3></div>
+            <pre><code>git clone https://github.com/carlocontaldi/buia.git $HOME\buia
+cd $HOME\buia
+.\setup.cmd</code></pre>
+          </div>
+          <div class="setup-card">
+            <div class="setup-label"><span class="platform-mark">L</span><h3>Linux</h3></div>
+            <pre><code>git clone https://github.com/carlocontaldi/buia.git ~/buia
+cd ~/buia
+./setup.sh</code></pre>
+          </div>
+          <p class="setup-footnote">Image, video, and phone access are optional setup choices. See the guide for details and hardware requirements.</p>
+        </div>
+      </section>
+    </main>
+
+    <footer class="site-footer page-width">
+      <a class="brand" href="#top">
+        <img src="assets/buia-logo-256.png" alt="" width="32" height="32">
+        <span>BUIA</span>
+      </a>
+      <p>Built for your machine, by <a href="https://github.com/carlocontaldi">Carlo Contaldi</a>.</p>
+      <a class="footer-link" href="https://github.com/carlocontaldi/buia">View source on GitHub <span aria-hidden="true">↗</span></a>
+    </footer>
+  </body>
+</html>
