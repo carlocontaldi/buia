@@ -11,7 +11,7 @@ from zoneinfo import ZoneInfo
 import httpx
 
 SD = os.environ.get("SD_URL", "http://sd:1234")  # private Compose service; DevSkim: ignore DS137138
-OUT = os.environ.get("OUT_DIR", "/data/buia/generated")
+OUT = "/data/buia/generated"  # fixed: this script runs inside the agent container, where the buia folder is mounted at /data/buia
 args = sys.argv[1:]
 w, h, frames, steps = (int(a) for a in args) if len(args) == 4 else (256, 256, 9, 10)
 body = {"prompt": "a red ball rolling across a wooden floor, soft light", "width": w, "height": h,
@@ -31,7 +31,9 @@ while time.time() - t0 < 1800:
         print(f"[{time.time() - t0:6.1f}s] {last}")
     if last == "completed":
         res = j["result"]
-        path = f"{OUT}/{datetime.now(ZoneInfo(os.getenv('TZ', 'UTC'))).strftime('%Y%m%d-%H%M%S')}-sd-smoke-{secrets.token_hex(8)}.{res['output_format']}"
+        if res.get("output_format") != "webm":  # the format asked for; it becomes the file's extension
+            sys.exit(f"unexpected output format: {res.get('output_format')!r}")
+        path = f"{OUT}/{datetime.now(ZoneInfo(os.getenv('TZ', 'UTC'))).strftime('%Y%m%d-%H%M%S')}-sd-smoke-{secrets.token_hex(8)}.webm"
         if "result_url" in res:  # cogvideo serves the video from its own URL on the same service (like the agent)
             url = res["result_url"]
             if not url.startswith("/"):

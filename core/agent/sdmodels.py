@@ -29,7 +29,7 @@ import models
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
-SD_DIR = Path(os.getenv("SD_MODELS_DIR", "/data/sdmodels"))  # ./sdmodels on the host; the sd containers see it as /models
+SD_DIR = Path("/data/sdmodels")  # ./sdmodels on the host; the sd containers see it as /models
 SD_URLS = {"image": os.getenv("SD_URL", "http://sd:1234"), "video": os.getenv("SD_VIDEO_URL", "http://sd-video:1234")}  # private Compose services; DevSkim: ignore DS137138
 COG_URL = os.getenv("COGVIDEO_URL", "http://cogvideo:1234")  # compose service `cogvideo`; DevSkim: ignore DS137138
 MB = models.MB

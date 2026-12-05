@@ -67,9 +67,12 @@ class CustomModels(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.tmp = tempfile.TemporaryDirectory()
-        cls.env = unittest.mock.patch.dict(os.environ, {"SD_MODELS_DIR": cls.tmp.name, "GPU_VRAM_MB": "8192"})
+        cls.env = unittest.mock.patch.dict(os.environ, {"GPU_VRAM_MB": "8192"})
         cls.env.start()
         cls.sd = load_sdmodels()
+        cls.sd.SD_DIR = Path(cls.tmp.name)  # the folder is fixed in the module; the files inside it are derived from it at import
+        cls.sd.ENGINE_FILE = cls.sd.SD_DIR / "active-video.engine"
+        cls.sd.CUSTOM_FILE = cls.sd.SD_DIR / "custom.json"
 
     @classmethod
     def tearDownClass(cls):
