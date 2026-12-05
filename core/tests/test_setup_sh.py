@@ -295,10 +295,10 @@ class SetupShTests(unittest.TestCase):
         self.assertIn("limited to 2 parallel jobs", r.stdout)
         # plenty of memory: upstream's line stays as it is
         dockerfile.write_text(original, encoding="utf-8")
-        r = self.run_setup(FAKE_MEM=str(4096 * 1073741824))
+        self.run_setup(FAKE_MEM=str(4096 * 1073741824))
         self.assertEqual(dockerfile.read_text(encoding="utf-8"), original)
         # an image that is already built keeps its cached build, so the file is not touched
-        r = self.run_setup(FAKE_MEM=str(1073741824), FAKE_SD_IMAGE="1")
+        self.run_setup(FAKE_MEM=str(1073741824), FAKE_SD_IMAGE="1")
         self.assertEqual(dockerfile.read_text(encoding="utf-8"), original)
         # the image is named after the Compose project, which .env can change
         with self.env.open("a", encoding="utf-8") as f:

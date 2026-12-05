@@ -6,15 +6,13 @@ Like the other agent tests this needs fastapi and httpx (skipped without them). 
 import os
 import sys
 import tempfile
+import importlib.util
 import unittest
 import unittest.mock
 from pathlib import Path
 
-try:
-    import fastapi  # noqa: F401
-    import httpx  # noqa: F401
-except ImportError:
-    raise unittest.SkipTest("fastapi and httpx are not installed here; run these tests in the agent container") from None
+if not all(importlib.util.find_spec(m) for m in ("fastapi", "httpx")):
+    raise unittest.SkipTest("fastapi and httpx are not installed here; run these tests in the agent container")
 
 TEST_VALUE = "test"
 os.environ["BUIA_PASSWORD"] = TEST_VALUE

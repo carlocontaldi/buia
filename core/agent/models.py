@@ -53,9 +53,8 @@ def save_settings(s: dict) -> None:
 # ---------- router client ----------
 async def router_models(method: str, **kw):
     try:
-        async with httpx.AsyncClient(timeout=20) as c:
-            # LLAMA_URL is deployment configuration (Compose points it at the private llama service); callers use fixed router paths.
-            r = await c.request(method, LLAMA_URL + "/models", **kw)
+        async with httpx.AsyncClient(base_url=LLAMA_URL, timeout=20) as c:  # the address is deployment configuration; request paths are fixed
+            r = await c.request(method, "/models", **kw)
     except httpx.HTTPError as e:
         raise HTTPException(502, f"llama-server unreachable: {e}")
     if r.status_code >= 400:
@@ -68,8 +67,8 @@ async def router_models(method: str, **kw):
 
 async def router_models_load(method: str, **kw):
     try:
-        async with httpx.AsyncClient(timeout=20) as c:
-            r = await c.request(method, LLAMA_URL + "/models/load", **kw)
+        async with httpx.AsyncClient(base_url=LLAMA_URL, timeout=20) as c:
+            r = await c.request(method, "/models/load", **kw)
     except httpx.HTTPError as e:
         raise HTTPException(502, f"llama-server unreachable: {e}")
     if r.status_code >= 400:
@@ -82,8 +81,8 @@ async def router_models_load(method: str, **kw):
 
 async def router_models_unload(method: str, **kw):
     try:
-        async with httpx.AsyncClient(timeout=20) as c:
-            r = await c.request(method, LLAMA_URL + "/models/unload", **kw)
+        async with httpx.AsyncClient(base_url=LLAMA_URL, timeout=20) as c:
+            r = await c.request(method, "/models/unload", **kw)
     except httpx.HTTPError as e:
         raise HTTPException(502, f"llama-server unreachable: {e}")
     if r.status_code >= 400:
@@ -132,8 +131,8 @@ async def watch_router() -> None:
     last_error = None
     while True:
         try:
-            async with httpx.AsyncClient(timeout=httpx.Timeout(None, connect=10)) as c:
-                async with c.stream("GET", f"{LLAMA_URL}/models/sse") as r:
+            async with httpx.AsyncClient(base_url=LLAMA_URL, timeout=httpx.Timeout(None, connect=10)) as c:
+                async with c.stream("GET", "/models/sse") as r:
                     r.raise_for_status()
                     async for line in r.aiter_lines():
                         ev = parse_event(line)
@@ -411,7 +410,7 @@ def free_disk_mb() -> int:
         try:
             free.append(shutil.disk_usage(path).free)
         except OSError:
-            pass
+            continue  # a folder that cannot be measured is left out of the minimum
     return min(free) // MB if free else 0
 
 
@@ -426,7 +425,7 @@ def _hardware_sync() -> dict:
         if rows:
             gpu = {"name": " + ".join(r[0] for r in rows), "total_mb": sum(int(r[1]) for r in rows), "used_mb": sum(int(r[2]) for r in rows)}
     except (OSError, subprocess.SubprocessError, ValueError, IndexError):
-        pass
+        gpu = None  # no nvidia-smi, or output that cannot be read: fall back to GPU_VRAM_MB
     manual = os.getenv("GPU_VRAM_MB", "").strip()
     if gpu is None and manual.isdigit():
         gpu = {"name": "manual (GPU_VRAM_MB)", "total_mb": int(manual), "used_mb": VRAM_RESERVE_MB}
@@ -437,7 +436,7 @@ def _hardware_sync() -> dict:
             if k in ("MemTotal", "MemAvailable"):
                 ram[k] = int(v.split()[0]) // 1024
     except (OSError, ValueError):
-        pass
+        pass  # not Linux, or unreadable: what was read so far stays, the rest reports 0 MB
     return {"gpu": gpu, "ram_total_mb": ram.get("MemTotal", 0), "ram_avail_mb": ram.get("MemAvailable", 0),
             "disk_free_mb": free_disk_mb()}
 

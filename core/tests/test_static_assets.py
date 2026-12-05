@@ -7,16 +7,14 @@ Like test_video_api.py this needs fastapi and httpx (skipped without them). From
 import os
 import re
 import sys
+import importlib.util
 import unittest
 from html.parser import HTMLParser
 from pathlib import Path
 from urllib.parse import urljoin, urlsplit
 
-try:
-    import fastapi  # noqa: F401
-    import httpx  # noqa: F401
-except ImportError:
-    raise unittest.SkipTest("fastapi and httpx are not installed here; run these tests in the agent container") from None
+if not all(importlib.util.find_spec(m) for m in ("fastapi", "httpx")):
+    raise unittest.SkipTest("fastapi and httpx are not installed here; run these tests in the agent container")
 
 TEST_VALUE = "test"
 os.environ["BUIA_PASSWORD"] = TEST_VALUE
@@ -98,6 +96,12 @@ class StaticAssets(unittest.TestCase):
         self.assertIsNotNone(rule, "the rule that overlays the panels is gone")
         unpositioned = [p for p in panels if "#" + p not in rule.group(1)]
         self.assertEqual(unpositioned, [], "these panels would render in the page flow instead of over it")
+
+    def test_chat_requests_go_through_the_id_check(self):
+        html = (AGENT_DIR / "static" / "index.html").read_text(encoding="utf-8")
+        self.assertIn("function chatUrl(id)", html)
+        self.assertIn("CHAT_ID.test(id)", html)
+        self.assertNotRegex(html, r"""['"]/api/chats/['"]\s*\+(?!\s*encodeURIComponent)""", "a chat URL is built without chatUrl()")
 
     def test_header_buttons_and_the_theme_selector_are_where_the_ui_expects_them(self):
         html = (AGENT_DIR / "static" / "index.html").read_text(encoding="utf-8")

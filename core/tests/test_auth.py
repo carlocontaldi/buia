@@ -1,14 +1,13 @@
 """Tests for stable password-derived session signing keys."""
 import os
 import sys
+import importlib.util
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-try:
-    import fastapi  # noqa: F401
-except ImportError:
-    raise unittest.SkipTest("fastapi is not installed here; run these tests in the agent container") from None
+if not all(importlib.util.find_spec(m) for m in ("fastapi",)):
+    raise unittest.SkipTest("fastapi is not installed here; run these tests in the agent container")
 
 AGENT_DIR = Path(__file__).resolve().parents[1] / "agent"
 sys.path.insert(0, str(AGENT_DIR))

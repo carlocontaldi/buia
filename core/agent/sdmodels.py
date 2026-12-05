@@ -115,12 +115,11 @@ def dest(f: tuple) -> Path:
     parts = raw.split("/")
     if "\\" in raw or "\x00" in raw or not parts or any(part in ("", ".", "..") for part in parts) or ":" in parts[0]:
         raise ValueError("model path must stay inside the models directory")
-    relative = Path(*parts)
-    root = SD_DIR.resolve()
-    destination = (root / relative).resolve()  # codeql[py/path-injection]: reject before this sink unless resolved beneath root
-    if not destination.is_relative_to(root):
+    root = os.path.realpath(SD_DIR)
+    destination = os.path.realpath(os.path.join(root, *parts))
+    if not destination.startswith(root + os.sep):
         raise ValueError("model path must stay inside the models directory")
-    return destination
+    return Path(destination)
 
 
 def active_file(p: dict) -> Path:
@@ -234,7 +233,7 @@ def read_ram_mb():
             if ln.startswith("MemAvailable:"):
                 return int(ln.split()[1]) // 1024
     except (OSError, ValueError, IndexError):
-        pass
+        return None  # not Linux, or unreadable
     return None
 
 
@@ -635,7 +634,7 @@ async def view(p: dict) -> dict:
         try:
             infs = await models.cached(("sd-info", p["id"]), 600, lambda: infos(p))
         except (HTTPException, httpx.HTTPError):
-            pass
+            infs = None  # the sizes stay unknown
     sizes = [dest(f).stat().st_size if h else (infs[i]["size"] if infs else None) for i, (f, h) in enumerate(zip(p["files"], have))]
     total = None if None in sizes else sum(sizes)
     run = RUN.get(p["id"], {})
@@ -646,7 +645,6 @@ async def view(p: dict) -> dict:
     if fit:
         badge = f" [{VERDICT_WORD[fit['verdict']]}, {fit['vram_mb'] // 1024} GB VRAM, {fit['basis']}]"
     return {"id": p["id"], "kind": p["kind"], "name": p["name"] + badge, "note": p["note"], "fit": fit,
-            # codeql[py/path-injection]: dest() validates and contains every model path before it reaches this response.
             "files": [{"name": dest(f).relative_to(SD_DIR.resolve()).as_posix(), "have": h} for f, h in zip(p["files"], have)],
             "size_mb": None if total is None else round(total / MB), "ready": all(have), "active": all(have) and is_active(p),
             "state": run.get("state"), "done": run.get("done", 0), "total": run.get("total"), "message": run.get("message"),

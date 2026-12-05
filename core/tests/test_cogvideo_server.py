@@ -185,7 +185,7 @@ class ApiTests(unittest.TestCase):
             if job["status"] != "running":
                 return jid, job
             time.sleep(0.05)
-        self.fail("the job did not finish")
+        raise AssertionError("the job did not finish")
 
     def test_finished_video_is_downloaded_from_result_url(self):
         with patch.object(server.subprocess, "Popen", FakeGenerate()):
@@ -281,7 +281,7 @@ class ApiTests(unittest.TestCase):
             if job["status"] == status:
                 return job
             time.sleep(0.02)
-        self.fail(f"the job never became {status}")
+        raise AssertionError(f"the job never became {status}")
 
     def test_cancel_stops_a_running_job_and_frees_the_server(self):
         fake = FakeGenerate(gate=threading.Event())  # never opened: only terminate() ends it

@@ -940,10 +940,19 @@ def now_iso() -> str:
     return datetime.now(TZ).isoformat(timespec="seconds")
 
 
+def under(root: Path, name: str, missing: str) -> Path:
+    """root/name, refused (404) unless the normalised path is still inside root. Callers also check the name's shape."""
+    base = os.path.normpath(str(root))
+    full = os.path.normpath(os.path.join(base, name))
+    if not full.startswith(base + os.sep):
+        raise HTTPException(404, missing)
+    return Path(full)
+
+
 def chat_path(cid: str) -> Path:
     if not ID_RE.fullmatch(cid):  # also blocks path traversal
         raise HTTPException(404, "no such chat")
-    return CHATS / f"{cid}.json"
+    return under(CHATS, f"{cid}.json", "no such chat")
 
 
 def new_chat() -> dict:
@@ -1027,8 +1036,8 @@ async def llm_stream(msgs, think: bool | None = None):
     payload = {"model": model, "messages": msgs, "tools": TOOLS, "stream": True}
     if think is not None:  # a template argument, applied by llama-server (--jinja) on every request
         payload["chat_template_kwargs"] = {"enable_thinking": think}
-    async with httpx.AsyncClient(timeout=httpx.Timeout(900, connect=10)) as client:
-        async with client.stream("POST", f"{LLAMA_URL}/v1/chat/completions",
+    async with httpx.AsyncClient(base_url=LLAMA_URL, timeout=httpx.Timeout(900, connect=10)) as client:
+        async with client.stream("POST", "/v1/chat/completions",
                                  json=payload) as r:
             if r.status_code != 200:
                 raise httpx.HTTPError(f"HTTP {r.status_code}: {(await r.aread()).decode(errors='replace')[:300]}")
@@ -1102,7 +1111,7 @@ def finish_job(cid: str, job: tuple, task: asyncio.Task) -> None:
     jid, name, args, _ = job
     try:
         out, media = task.result()
-    except BaseException as e:  # call_tool does not raise; this is a cancelled task at shutdown
+    except (Exception, asyncio.CancelledError) as e:  # call_tool does not raise; this is a cancelled task at shutdown
         out, media = f"error: {type(e).__name__}: {e}", []
     with CHAT_LOCK:
         try:
@@ -1240,10 +1249,15 @@ class Ask(BaseModel):
     think: bool | None = None  # None: leave the model's own default
 
 
+def llama_health() -> httpx.Response:
+    with httpx.Client(base_url=LLAMA_URL, timeout=3) as c:  # the address is deployment configuration; the path is fixed
+        return c.get("/health")
+
+
 @app.get("/api/health")
 def health():
     try:
-        ready = httpx.get(f"{LLAMA_URL}/health", timeout=3).status_code == 200
+        ready = llama_health().status_code == 200
     except httpx.HTTPError:
         ready = False
     return JSONResponse({"ready": ready, "version": VERSION}, status_code=200 if ready else 503)
@@ -1389,7 +1403,7 @@ def video_cancel(jid: str):
 def get_media(name: str):
     if not MEDIA_RE.fullmatch(name):  # names are made by _sd_job; also blocks path traversal
         raise HTTPException(404, "no such file")
-    p = GENERATED / name
+    p = under(GENERATED, name, "no such file")
     if not p.is_file():
         raise HTTPException(404, "no such file")
     return FileResponse(p)
@@ -1446,7 +1460,7 @@ def list_media(offset: int = Query(0, ge=0), limit: int = Query(50, ge=1, le=100
 def delete_media(name: str):
     if not MEDIA_RE.fullmatch(name):
         raise HTTPException(404, "no such file")
-    p = GENERATED / name
+    p = under(GENERATED, name, "no such file")
     with CHAT_LOCK:
         if not p.is_file():
             raise HTTPException(404, "no such file")

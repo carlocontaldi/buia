@@ -11,17 +11,16 @@ import shutil
 import sys
 import tempfile
 import threading
+import importlib.util
 import unittest
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest.mock import patch
 
-try:
-    import fastapi  # noqa: F401
-    import httpx  # noqa: F401
-except ImportError:
-    raise unittest.SkipTest("fastapi and httpx are not installed here; run these tests in the agent container") from None
+if not all(importlib.util.find_spec(m) for m in ("fastapi", "httpx")):
+    raise unittest.SkipTest("fastapi and httpx are not installed here; run these tests in the agent container")
+import httpx  # noqa: E402
 
 TEST_VALUE = "test"
 os.environ["BUIA_PASSWORD"] = TEST_VALUE
@@ -60,26 +59,32 @@ class Fake(BaseHTTPRequestHandler):
 
     def do_GET(self):
         if self.path == "/sdcpp/v1/capabilities":
-            return self.send_json(200, {"supported_modes": ["img_gen", "vid_gen"]})
+            self.send_json(200, {"supported_modes": ["img_gen", "vid_gen"]})
+            return
         if self.path == "/sdcpp/v1/jobs/1":
             if Fake.dropped:  # a restarted server is up again at once, but does not know the job
                 Fake.dropped_polls += 1
-                return self.send_json(404, {"error": "job not found"})
+                self.send_json(404, {"error": "job not found"})
+                return
             i, Fake.polls = Fake.polls, Fake.polls + 1
             if i < Fake.fail_polls:
-                return self.send_json(500, {"error": "boom"})
+                self.send_json(500, {"error": "boom"})
+                return
             if Fake.cancels and Fake.cancel_code == 200:
-                return self.send_json(200, {"status": "cancelled", "error": "job cancelled by client"})
+                self.send_json(200, {"status": "cancelled", "error": "job cancelled by client"})
+                return
             if self.log_path and i < len(self.logs) and self.logs[i]:
                 with self.log_path.open("a", encoding="utf-8") as f:
                     f.write(self.logs[i])
-            return self.send_json(200, self.script[min(i, len(self.script) - 1)])
+            self.send_json(200, self.script[min(i, len(self.script) - 1)])
+            return
         self.send_json(404, {"error": "not found"})
 
     def do_POST(self):
         if self.path.endswith("/cancel"):
             Fake.cancels.append(self.path)
-            return self.send_json(Fake.cancel_code, {})
+            self.send_json(Fake.cancel_code, {})
+            return
         Fake.posted.append(json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0)))))
         self.send_json(202, {"poll_url": "/sdcpp/v1/jobs/1"})
 
@@ -153,7 +158,7 @@ class VideoApiTests(unittest.TestCase):
             if j["state"] != "running":
                 return j
             threading.Event().wait(0.02)
-        self.fail("the job did not finish")
+        raise AssertionError("the job did not finish")
 
     # ---- the form of a model
     def test_params_of_a_wan_model_carry_what_its_flags_set(self):
@@ -450,12 +455,12 @@ class VideoApiTests(unittest.TestCase):
             self.assertEqual(self.client.delete(f"/api/media/{pending_name}").status_code, 409)
 
     def test_health_reports_not_ready_as_unhealthy(self):
-        with patch.object(agent.httpx, "get", side_effect=httpx.ConnectError("offline")):
+        with patch.object(agent, "llama_health", side_effect=httpx.ConnectError("offline")):
             response = self.client.get("/api/health")
         self.assertEqual((response.status_code, response.json()), (503, {"ready": False, "version": agent.VERSION}))
 
     def test_health_reports_ready_as_healthy(self):
-        with patch.object(agent.httpx, "get", return_value=httpx.Response(200)):
+        with patch.object(agent, "llama_health", return_value=httpx.Response(200)):
             response = self.client.get("/api/health")
         self.assertEqual((response.status_code, response.json()), (200, {"ready": True, "version": agent.VERSION}))
 

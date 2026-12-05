@@ -11,15 +11,14 @@ import subprocess  # nosec B404
 import sys
 import tempfile
 import time
+import importlib.util
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-try:
-    import fastapi  # noqa: F401
-    import httpx  # noqa: F401
-except ImportError:
-    raise unittest.SkipTest("fastapi and httpx are not installed here; run these tests in the agent container") from None
+if not all(importlib.util.find_spec(m) for m in ("fastapi", "httpx")):
+    raise unittest.SkipTest("fastapi and httpx are not installed here; run these tests in the agent container")
+
 if not sys.platform.startswith("linux") or not shutil.which("sh"):
     raise unittest.SkipTest("sd-run.sh needs Linux (GNU stat) and sh")
 

@@ -249,7 +249,7 @@ function bubble(role) {
   el.append(tdet, det, mdiv, txt); log.append(el);
   let n = 0;
   return {
-    set(s) { txt.textContent = s; }, // codeql[js/xss-through-dom] Text nodes never parse their contents as markup.
+    set(s) { txt.textContent = s; },
     add(s) { const near = log.scrollHeight - log.scrollTop - log.clientHeight < 80; txt.textContent += s; if (near) log.scrollTop = log.scrollHeight; },
     think(s) { tdet.hidden = false; tpre.textContent += s; },
     media(m) {  // note: `el` is the bubble here, so no el() helper
@@ -492,7 +492,7 @@ async function resync(id, text) {
   for (let i = 0; i < 4 && chatId === id; i++) {
     await new Promise(r => setTimeout(r, 1500));
     if (ctl) return;  // the user already started something else
-    const r = await fetch('/api/chats/' + id).catch(() => null);
+    const r = await fetch(chatUrl(id)).catch(() => null);
     if (!r || !r.ok) continue;
     if ((await r.json()).messages.some(m => m.pending || m.in_progress)) { if (box.value === text) box.value = ''; await openChat(id); return; }
   }
@@ -505,7 +505,7 @@ async function watchPending(id) {
   for (;;) {
     await new Promise(r => setTimeout(r, 3000));
     if (chatId !== id) { if (watching === id) watching = null; return; }
-    const r = await fetch('/api/chats/' + id).catch(() => null);
+    const r = await fetch(chatUrl(id)).catch(() => null);
     if (r && r.status === 404) { watching = null; return; }
     if (r && r.ok && !(await r.json()).messages.some(m => m.pending || m.in_progress)) { watching = null; await openChat(id); return; }
   }
@@ -513,8 +513,12 @@ async function watchPending(id) {
 
 function newChat() { chatId = null; history.replaceState(null, '', location.pathname); log.innerHTML = ''; panel.hidden = true; mpanel.hidden = true; vpanel.hidden = true; gpanel.hidden = true; }
 
+const CHAT_ID = /^[0-9]{8}-[0-9]{6}-[0-9a-f]{4}$/; // the shape of the ids the agent makes
+function chatUrl(id) { if (!CHAT_ID.test(id)) throw new Error('not a chat id'); return '/api/chats/' + encodeURIComponent(id); }
+
 async function openChat(id) {
-  const r = await fetch('/api/chats/' + id);
+  if (!CHAT_ID.test(id)) { newChat(); return; } // e.g. a stale or edited #fragment
+  const r = await fetch(chatUrl(id));
   if (!r.ok) { newChat(); return; }
   const c = await r.json();
   log.innerHTML = ''; chatId = c.id; history.replaceState(null, '', '#' + c.id);
@@ -538,7 +542,7 @@ function renderChatRows(list, chats, nextOffset) {
     d.textContent = c.updated.slice(0, 16).replace('T', ' ');
     x.className = 'plain'; x.textContent = '✕'; x.setAttribute('aria-label', 'Delete chat: ' + c.title);
     x.onclick = async () => {
-      try { await api('DELETE', '/api/chats/' + c.id); if (c.id === chatId) newChat(); row.remove(); }
+      try { await api('DELETE', chatUrl(c.id)); if (c.id === chatId) newChat(); row.remove(); }
       catch (e) { row.after(el('small', { class: 'bad', role: 'alert', textContent: e.message })); }
     };
     if (c.corrupt) {

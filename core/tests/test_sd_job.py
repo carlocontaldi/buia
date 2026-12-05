@@ -13,15 +13,13 @@ import os
 import shutil
 import sys
 import threading
+import importlib.util
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-try:
-    import fastapi  # noqa: F401
-    import httpx  # noqa: F401
-except ImportError:
-    raise unittest.SkipTest("fastapi and httpx are not installed here; run these tests in the agent container") from None
+if not all(importlib.util.find_spec(m) for m in ("fastapi", "httpx")):
+    raise unittest.SkipTest("fastapi and httpx are not installed here; run these tests in the agent container")
 
 TEST_VALUE = "test"
 os.environ["BUIA_PASSWORD"] = TEST_VALUE
@@ -45,14 +43,17 @@ class FakeBackend(BaseHTTPRequestHandler):
     def do_GET(self):
         self.fetched.append(self.path)
         if self.path == "/sdcpp/v1/capabilities":
-            return self.send_json(200, {"supported_modes": ["img_gen", "vid_gen"]})
+            self.send_json(200, {"supported_modes": ["img_gen", "vid_gen"]})
+            return
         if self.path == "/sdcpp/v1/jobs/1":
-            return self.send_json(200, {"status": "completed", "result": self.result})
+            self.send_json(200, {"status": "completed", "result": self.result})
+            return
         if self.path == "/files/ok":
             self.send_response(200)
             self.send_header("Content-Length", str(len(VIDEO)))
             self.end_headers()
-            return self.wfile.write(VIDEO)
+            self.wfile.write(VIDEO)
+            return
         self.send_json(404, {"error": "not found"})
 
     def do_POST(self):

@@ -38,7 +38,11 @@ def job_path(jid: str, suffix: str) -> Path:
         raise ValueError("invalid video job id")
     if suffix not in (".webm", ".webm.progress"):
         raise ValueError("invalid video job file suffix")
-    return Path(tempfile.gettempdir()) / f"{jid}{suffix}"
+    base = os.path.normpath(tempfile.gettempdir())
+    full = os.path.normpath(os.path.join(base, f"{jid}{suffix}"))
+    if not full.startswith(base + os.sep):
+        raise ValueError("invalid video job id")
+    return Path(full)
 
 
 def run_job(jid: str, body: dict) -> None:
@@ -81,7 +85,7 @@ def run_job(jid: str, body: dict) -> None:
 def read_progress(jid: str) -> dict | None:
     """What generate.py last reported for a running job, or None (not started yet, or unreadable)."""
     try:
-        p = json.loads(job_path(jid, ".webm.progress").read_text(encoding="utf-8"))  # codeql[py/path-injection]: job ids and suffixes are allowlisted
+        p = json.loads(job_path(jid, ".webm.progress").read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
     return p if isinstance(p, dict) else None
@@ -130,15 +134,18 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         if self.path == "/sdcpp/v1/capabilities":
-            return self.reply(200, {"supported_modes": ["vid_gen"], "model": {"stem": "CogVideoX-2b"}})
+            self.reply(200, {"supported_modes": ["vid_gen"], "model": {"stem": "CogVideoX-2b"}})
+            return
         if self.path.startswith("/sdcpp/v1/jobs/"):
             jid, _, tail = self.path[len("/sdcpp/v1/jobs/"):].partition("/")
             if tail == "result":
-                return self.send_result(jid)
+                self.send_result(jid)
+                return
             if not tail and (job := JOBS.get(jid)):
                 if job["status"] == "running" and (progress := read_progress(jid)):
                     job = job | {"progress": progress}
-                return self.reply(200, job)
+                self.reply(200, job)
+                return
         self.reply(404, {"error": "not found"})
 
     def send_result(self, jid: str) -> None:
@@ -149,7 +156,8 @@ class Handler(BaseHTTPRequestHandler):
             except OSError:
                 f = None
         if not f:
-            return self.reply(404, {"error": "no video for this job"})
+            self.reply(404, {"error": "no video for this job"})
+            return
         with f:
             self.send_response(200)
             self.send_header("Content-Type", "video/webm")
@@ -168,7 +176,8 @@ class Handler(BaseHTTPRequestHandler):
                 job["cancelling"] = True  # run_job turns this into the final "cancelled" once the process is gone
                 proc = PROCS.get(jid)
         if not job:
-            return self.reply(404, {"error": "job not found"})
+            self.reply(404, {"error": "job not found"})
+            return
         if proc:
             proc.terminate()  # SIGTERM: nothing in generate.py catches it, so the process and its GPU memory go at once
         self.reply(200, job)
@@ -176,19 +185,24 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         prefix, suffix = "/sdcpp/v1/jobs/", "/cancel"
         if self.path.startswith(prefix) and self.path.endswith(suffix) and len(self.path) > len(prefix + suffix):
-            return self.cancel(self.path[len(prefix):-len(suffix)])
+            self.cancel(self.path[len(prefix):-len(suffix)])
+            return
         if self.path != "/sdcpp/v1/vid_gen":
-            return self.reply(404, {"error": "not found"})
+            self.reply(404, {"error": "not found"})
+            return
         try:
             req = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"{}")
         except ValueError:
-            return self.reply(400, {"error": "body is not JSON"})
+            self.reply(400, {"error": "body is not JSON"})
+            return
         job, why = check(req) if isinstance(req, dict) else (None, "body must be a JSON object")
         if not job:
-            return self.reply(400, {"error": why})
+            self.reply(400, {"error": why})
+            return
         with LOCK:
             if any(j["status"] == "running" for j in JOBS.values()):
-                return self.reply(409, {"error": "a video is already being made; wait for it"})
+                self.reply(409, {"error": "a video is already being made; wait for it"})
+                return
             jid = uuid.uuid4().hex
             for old in list(JOBS)[:-3]:  # keep the newest few results
                 del JOBS[old]
