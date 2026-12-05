@@ -1,0 +1,55 @@
+# CodeQL code scanning, advanced setup. It replaces GitHub's "default setup" for this repository.
+#
+# Why: the default setup skips a pull request that changes no file of an analysed language (a dependency bump that only
+# touches requirements.txt, say). GitHub then warns "3 configurations present on refs/heads/main were not found" and
+# cannot tell which alerts the pull request introduces. This workflow analyses all three languages on every pull
+# request and push, so the comparison with main always works.
+#
+# Before merging: turn the default setup off (repository Settings > Advanced Security > Code scanning > CodeQL analysis
+# > switch to advanced setup). While it is on, GitHub refuses the results of this workflow and the upload step fails.
+# The categories below are the ones the default setup uses, so the alerts that are already open carry over.
+
+name: CodeQL
+
+on:
+  push:
+    branches: [ "main" ]
+  pull_request:
+    branches: [ "main" ]
+  schedule:
+    - cron: '27 5 * * 3'
+
+jobs:
+  analyze:
+    name: Analyze (${{ matrix.language }})
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read # for actions/checkout to fetch code
+      security-events: write # for github/codeql-action/analyze to upload the results
+      actions: read # only required for a private repository by github/codeql-action/analyze to get the Action run status
+
+    strategy:
+      fail-fast: false
+      matrix:
+        language: [ actions, javascript-typescript, python ]
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Initialize CodeQL
+        uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          languages: ${{ matrix.language }}
+          build-mode: none
+          # Without this CodeQL only trusts remote input. The default setup of this repository also reported paths
+          # that come from environment variables, files and command lines (the "local" threat model), and the
+          # code was fixed for them: keep them in the analysis so that they stay fixed.
+          config: |
+            threat-models:
+              - local
+
+      - name: Perform CodeQL analysis
+        uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          category: "/language:${{ matrix.language }}"
