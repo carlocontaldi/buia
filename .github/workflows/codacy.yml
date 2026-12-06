@@ -54,20 +54,31 @@ jobs:
           # This will handover control about PR rejection to the GitHub side
           max-allowed-issues: 2147483647
 
-      # Codacy writes one SARIF run per tool and some runs share one tool
-      # identity. Code scanning rejects several runs with the same category in
-      # one upload (upload-sarif v4), so fold them into a single run first.
-      - name: Merge SARIF runs
+      # Codacy runs every tool it has for the languages here (style, docs and complexity checks included), which
+      # gave 5000+ alerts. This is the Security tab, so only the findings Codacy rates as security errors go in
+      # (with gh-code-scanning-compat on, a non-security finding is never "error"). The rest is counted in the
+      # job summary. Runs of the same tool are folded into one (upload-sarif v4 rejects two runs of one tool in
+      # one category). A tool's run is kept even when it has no results left, so GitHub closes that tool's old
+      # alerts instead of leaving them open.
+      - name: Keep security errors only
         run: |
-          jq '.runs as $r
-            | if ($r | length) > 1 then
-                .runs = [{
-                  tool: {driver: ($r[0].tool.driver
-                    | .rules = ([$r[].tool.driver.rules[]?] | unique_by(.id)))},
-                  results: [$r[].results[]? | del(.ruleIndex, .rule.index)]
-                }]
-              else . end' results.sarif > merged.sarif
-          mv merged.sarif results.sarif
+          {
+            echo "### Codacy results by tool and level (only level error is uploaded)"
+            echo
+            echo "| Tool | Level | Results |"
+            echo "| --- | --- | ---: |"
+            jq -r '[.runs[]? | .tool.driver.name as $t | (.results // [])[] | {t: $t, l: .level}]
+                   | group_by(.)[] | "| \(.[0].t) | \(.[0].l) | \(length) |"' results.sarif
+          } >> "$GITHUB_STEP_SUMMARY"
+          jq '.runs = [(.runs // []) | group_by(.tool.driver.name + " " + .tool.driver.version)[]
+                | . as $g
+                | [$g[].results[]? | select(.level == "error")
+                    | del(.ruleIndex, .locations[].physicalLocation.artifactLocation.index)] as $res
+                | ($res | map(.ruleId) | unique) as $ids
+                | {tool: {driver: ($g[0].tool.driver
+                    | .rules = ([$g[].tool.driver.rules[]? | select(.id as $i | $ids | index($i))] | unique_by(.id)))},
+                   results: $res}]' results.sarif > filtered.sarif
+          mv filtered.sarif results.sarif
 
       # Upload the SARIF file generated in the previous steps
       - name: Upload SARIF results file
