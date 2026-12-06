@@ -405,9 +405,10 @@ Not covered:
   words to the search engines (the page's author does not see them). Turn `WEB_ACCESS` off if that matters to you.
 - If Obsidian has plugins that run code found in notes (Dataview JS, Templater), a note the agent wrote could run when
   you open it. Keep those off for the folders the agent writes to.
-- Except for the agent on Linux (`BUIA_UID` / `BUIA_GID`, set by `setup.sh`), no service sets a `user:`, and the agent
-  and cogvideo images have no `USER` line, so their processes run as root inside the container (on Windows, and the
-  other services on Linux). What they can reach is limited to what `docker-compose.yml` mounts into them.
+- Except for the agent on Linux (`BUIA_UID` / `BUIA_GID`, set by `setup.sh`), no service sets a `user:`. The agent
+  image has a `USER` line, but Compose replaces it with `0:0` on Windows, so there the agent runs as root inside the
+  container, like the cogvideo image (no `USER` line) and the other services on Linux. What they can reach is limited
+  to what `docker-compose.yml` mounts into them.
 
 ## Licences
 

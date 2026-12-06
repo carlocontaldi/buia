@@ -92,7 +92,7 @@ def write_webm(frames, path: Path) -> None:
         scratch = os.path.join(work, "video.webm")
         cmd = [imageio_ffmpeg.get_ffmpeg_exe(), "-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{w}x{h}",
                "-r", str(FPS), "-i", "-", "-c:v", "libvpx-vp9", "-pix_fmt", "yuv420p", "-b:v", "0", "-crf", "30", scratch]
-        subprocess.run(cmd, input=frames.tobytes(), check=True)  # nosec
+        subprocess.run(cmd, input=frames.tobytes(), check=True)  # nosec  # nosemgrep: dangerous-subprocess-use-audit (ffmpeg binary, constants and a path in a private temp folder)
         os.replace(scratch, output)
 
 
