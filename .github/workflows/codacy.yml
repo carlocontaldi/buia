@@ -80,8 +80,39 @@ jobs:
                    results: $res}]' results.sarif > filtered.sarif
           mv filtered.sarif results.sarif
 
-      # Upload the SARIF file generated in the previous steps
-      - name: Upload SARIF results file
+      # Code scanning rejects a SARIF file with more than 20 runs and Codacy reports 23 tools, so the runs
+      # go into three files, split by tool name (fixed, so a tool always lands in the same file and its old
+      # alerts keep being closed). Uploads with the same category are fine because no tool is in two files.
+      - name: Split runs into three files
+        run: |
+          for part in 0 1 2; do
+            jq --argjson part "$part" \
+              '.runs |= map(select(((.tool.driver.name // "") | explode | add // 0) % 3 == $part))' \
+              results.sarif > "part-$part.sarif"
+            n=$(jq '.runs | length' "part-$part.sarif")
+            echo "part $part: $n runs"
+            if [ "$n" -gt 20 ]; then
+              echo "::error::part $part has $n runs, code scanning accepts at most 20"
+              exit 1
+            fi
+            if [ "$n" -eq 0 ]; then rm "part-$part.sarif"; fi
+          done
+
+      # Upload the SARIF files generated in the previous steps
+      - name: Upload SARIF results file (part 0)
+        if: hashFiles('part-0.sarif') != ''
         uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
         with:
-          sarif_file: results.sarif
+          sarif_file: part-0.sarif
+
+      - name: Upload SARIF results file (part 1)
+        if: hashFiles('part-1.sarif') != ''
+        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          sarif_file: part-1.sarif
+
+      - name: Upload SARIF results file (part 2)
+        if: hashFiles('part-2.sarif') != ''
+        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          sarif_file: part-2.sarif
