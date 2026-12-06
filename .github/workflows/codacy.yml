@@ -36,11 +36,11 @@ jobs:
     steps:
       # Checkout the repository to the GitHub Actions runner
       - name: Checkout code
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       # Execute Codacy Analysis CLI and generate a SARIF output with the security issues identified during the analysis
       - name: Run Codacy Analysis CLI
-        uses: codacy/codacy-analysis-cli-action@d840f886c4bd4edc059706d09c6a1586111c540b
+        uses: codacy/codacy-analysis-cli-action@562ee3e92b8e92df8b67e0a5ff8aa8e261919c08
         with:
           # Check https://github.com/codacy/codacy-analysis-cli#project-token to get your project token from your Codacy repository
           # You can also omit the token and run the tools that support default configurations
@@ -54,8 +54,23 @@ jobs:
           # This will handover control about PR rejection to the GitHub side
           max-allowed-issues: 2147483647
 
-      # Upload the SARIF file generated in the previous step
+      # Codacy writes one SARIF run per tool and some runs share one tool
+      # identity. Code scanning rejects several runs with the same category in
+      # one upload (upload-sarif v4), so fold them into a single run first.
+      - name: Merge SARIF runs
+        run: |
+          jq '.runs as $r
+            | if ($r | length) > 1 then
+                .runs = [{
+                  tool: {driver: ($r[0].tool.driver
+                    | .rules = ([$r[].tool.driver.rules[]?] | unique_by(.id)))},
+                  results: [$r[].results[]? | del(.ruleIndex, .rule.index)]
+                }]
+              else . end' results.sarif > merged.sarif
+          mv merged.sarif results.sarif
+
+      # Upload the SARIF file generated in the previous steps
       - name: Upload SARIF results file
-        uses: github/codeql-action/upload-sarif@74c1aea9df7c0f02e9b7bfe4a8935abf2e5e3aa6 # v3.39.5
+        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
         with:
           sarif_file: results.sarif
