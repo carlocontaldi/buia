@@ -1,0 +1,42 @@
+# Dependabot version updates. Security updates and alerts do not depend on this file.
+#
+# Left out on purpose:
+#   - pip /core/cogvideo: its lock is not pip-compile output; Dependabot's regeneration drops packages and breaks
+#     --require-hashes (see PR #12). That lock is updated by hand (README > Updating dependencies).
+#   - docker-compose (core/docker-compose.yml): searxng:latest moves constantly, and the llama digest is also written in
+#     setup.sh and setup.ps1 (checked by tests), so it is moved with `setup.sh --llama`.
+version: 2
+updates:
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "monthly"
+    cooldown:
+      default-days: 7
+    groups:
+      actions:
+        patterns: ["*"]
+
+  - package-ecosystem: "pip"
+    directory: "/core/agent"
+    schedule:
+      interval: "monthly"
+    cooldown:
+      default-days: 7
+    groups:
+      agent-python:
+        patterns: ["*"]
+        update-types: ["minor", "patch"]
+
+  - package-ecosystem: "docker"
+    directories:
+      - "/core/agent"
+      - "/core/cogvideo"
+    schedule:
+      interval: "monthly"
+    cooldown:
+      default-days: 7
+    ignore:
+      # The locks, the cp312 wheels and CI are all Python 3.12: only the digest of 3.12-slim moves.
+      - dependency-name: "python"
+        update-types: ["version-update:semver-minor", "version-update:semver-major"]
