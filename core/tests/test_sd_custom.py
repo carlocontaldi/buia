@@ -14,6 +14,7 @@ import unittest.mock
 from pathlib import Path
 
 HAVE = all(importlib.util.find_spec(m) for m in ("fastapi", "httpx"))
+httpx = None  # the tests that use it are skipped without it
 if HAVE:
     import httpx
 

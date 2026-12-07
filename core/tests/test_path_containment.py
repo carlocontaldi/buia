@@ -93,7 +93,7 @@ class CogVideoNameTests(unittest.TestCase):
 
     def test_webm_writer_accepts_only_generated_outputs_in_the_temp_folder(self):
         frames = unittest.mock.Mock()
-        frames.shape = (1, 2, 3, 3)
+        frames.shape = (generate.FRAMES, generate.HEIGHT, generate.WIDTH, 3)
         frames.tobytes.return_value = b"frames"
         imageio_ffmpeg = unittest.mock.Mock()
         imageio_ffmpeg.get_ffmpeg_exe.return_value = "ffmpeg"
@@ -116,6 +116,7 @@ class CogVideoNameTests(unittest.TestCase):
             self.assertEqual(os.path.dirname(work), os.path.realpath(d))
             self.assertFalse(os.path.exists(work))
             self.assertNotIn(name, " ".join(made[0]))
+            self.assertEqual(made[0][made[0].index("-s") + 1], f"{generate.WIDTH}x{generate.HEIGHT}")
 
             for bad in (Path(d) / "not-generated.webm", Path(d).parent / name):
                 with self.subTest(path=bad), unittest.mock.patch.object(generate.subprocess, "run") as run:
@@ -124,10 +125,27 @@ class CogVideoNameTests(unittest.TestCase):
                     run.assert_not_called()
 
 
+    def test_webm_writer_refuses_frames_of_another_size_before_running_ffmpeg(self):
+        imageio_ffmpeg = unittest.mock.Mock()
+        imageio_ffmpeg.get_ffmpeg_exe.return_value = "ffmpeg"
+        name = "c" * 32 + ".webm"
+        right = (generate.FRAMES, generate.HEIGHT, generate.WIDTH, 3)
+        for shape in ((1, 2, 3, 3), (generate.FRAMES, generate.WIDTH, generate.HEIGHT, 3), right[:3] + (4,)):
+            frames = unittest.mock.Mock()
+            frames.shape = shape
+            with self.subTest(shape=shape), tempfile.TemporaryDirectory() as d, \
+                    unittest.mock.patch.object(generate.tempfile, "gettempdir", return_value=d), \
+                    unittest.mock.patch.dict(sys.modules, {"imageio_ffmpeg": imageio_ffmpeg}), \
+                    unittest.mock.patch.object(generate.subprocess, "run") as run:
+                with self.assertRaises(ValueError):
+                    generate.write_webm(frames, Path(d) / name)
+                run.assert_not_called()
+                self.assertFalse((Path(d) / name).exists())
+
     def test_webm_writer_follows_a_temp_folder_that_is_reached_by_another_name(self):
         # Windows runners reach one temp folder as both C:\\Users\\runneradmin and C:\\Users\\RUNNER~1; a symlink does the same here.
         frames = unittest.mock.Mock()
-        frames.shape = (1, 2, 3, 3)
+        frames.shape = (generate.FRAMES, generate.HEIGHT, generate.WIDTH, 3)
         frames.tobytes.return_value = b"frames"
         imageio_ffmpeg = unittest.mock.Mock()
         imageio_ffmpeg.get_ffmpeg_exe.return_value = "ffmpeg"

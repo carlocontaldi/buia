@@ -163,11 +163,11 @@ class MemoryFilesTests(unittest.TestCase):
                 scanned, seen = set(), []
                 real_scandir, real_matches = os.scandir, agent.memory_pattern_matches
 
-                def scandir_spy(path):
+                def scandir_spy(path, root=root, scanned=scanned, real_scandir=real_scandir):  # bound now: the loop moves on
                     scanned.add(Path(path).relative_to(root).as_posix())
                     return real_scandir(path)
 
-                def matches_spy(pattern_parts, path_parts):
+                def matches_spy(pattern_parts, path_parts, seen=seen, real_matches=real_matches):
                     seen.append(tuple(path_parts))
                     return real_matches(pattern_parts, path_parts)
 

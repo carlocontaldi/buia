@@ -50,7 +50,7 @@ def run_job(jid: str, body: dict) -> None:
     job_file = out.with_suffix(".json")
     job_file.write_text(json.dumps(body | {"out": str(out)}), encoding="utf-8")
     try:
-        proc = subprocess.Popen(  # nosec
+        proc = subprocess.Popen(  # nosec  # nosemgrep: dangerous-subprocess-use-audit (our own generate.py and a job file named by a validated hex id)
             [sys.executable, str(HERE / "generate.py"), str(job_file)])
         with LOCK:
             PROCS[jid] = proc

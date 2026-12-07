@@ -217,7 +217,7 @@ async def vram_mb():
                         # Fixed read-only hardware query; no shell and no request-controlled arguments.
                         out = subprocess.run(  # nosec
                             ["nvidia-smi", "--query-gpu=memory.total", "--format=csv,noheader,nounits"],
-                            capture_output=True, text=True, timeout=5)
+                            capture_output=True, text=True, timeout=5, check=False)
                         return int(out.stdout.strip().splitlines()[0])
                     except (OSError, ValueError, IndexError, subprocess.SubprocessError):
                         return 0
