@@ -85,12 +85,14 @@ def write_webm(frames, path: Path) -> None:
         raise ValueError("job output must be a generated file in the temporary directory")
     output = os.path.join(base, name)
 
-    n, h, w, _ = frames.shape
-    # ffmpeg writes into a private folder this process makes, so no part of its command line comes from the job file;
-    # the finished video then replaces the checked output name in one step.
+    if tuple(frames.shape[1:]) != (HEIGHT, WIDTH, 3):  # the pipeline is asked for exactly this size
+        raise ValueError(f"frames must be {WIDTH}x{HEIGHT} RGB, got shape {tuple(frames.shape)}")
+    # ffmpeg writes into a private folder this process makes, and the size on its command line is the model's constant one,
+    # so no part of the command line comes from the job file or the generated frames; the finished video then replaces the
+    # checked output name in one step.
     with tempfile.TemporaryDirectory(dir=base) as work:
         scratch = os.path.join(work, "video.webm")
-        cmd = [imageio_ffmpeg.get_ffmpeg_exe(), "-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{w}x{h}",
+        cmd = [imageio_ffmpeg.get_ffmpeg_exe(), "-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{WIDTH}x{HEIGHT}",
                "-r", str(FPS), "-i", "-", "-c:v", "libvpx-vp9", "-pix_fmt", "yuv420p", "-b:v", "0", "-crf", "30", scratch]
         subprocess.run(cmd, input=frames.tobytes(), check=True)  # nosec  # nosemgrep: dangerous-subprocess-use-audit (ffmpeg binary, constants and a path in a private temp folder)
         os.replace(scratch, output)
