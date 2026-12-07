@@ -1351,14 +1351,15 @@ def video_start(body: VideoAsk):
     owner = "video:" + secrets.token_hex(8)
     if not reserve_gpu(owner):
         raise HTTPException(409, "GPU work is already in progress; wait for it to finish")
-    job = None
+    job_id = None
     try:
         with VIDEO_LOCK:
             if JOBS or any(j["state"] == "running" for j in VIDEO_JOBS.values()):
                 raise HTTPException(409, "an image or video is already being generated; wait for it to finish")
             job = {"id": secrets.token_hex(4), "state": "running", "phase": "starting", "step": 0, "steps": 0, "percent": 0, "queue": 0,
                    "seed": job_body["seed"], "prompt": job_body["prompt"], "started": time.time(), "gpu_owner": owner}
-            VIDEO_JOBS[job["id"]] = job
+            job_id = job["id"]
+            VIDEO_JOBS[job_id] = job
             for old in list(VIDEO_JOBS)[:-VIDEO_KEEP]:
                 del VIDEO_JOBS[old]
             view = video_view(job)
@@ -1366,8 +1367,8 @@ def video_start(body: VideoAsk):
         return view
     except Exception:
         with VIDEO_LOCK:
-            if job is not None and job["id"] in VIDEO_JOBS:
-                VIDEO_JOBS[job["id"]].update(state="error", phase="error", error="video worker could not be started")
+            if job_id in VIDEO_JOBS:  # still None when the job was never created
+                VIDEO_JOBS[job_id].update(state="error", phase="error", error="video worker could not be started")
         release_gpu(owner)
         raise
 

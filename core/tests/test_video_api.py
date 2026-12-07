@@ -706,6 +706,19 @@ class VideoApiTests(unittest.TestCase):
         r = self.client.post("/api/chat", json={"message": "hello"})
         self.assertEqual(r.status_code, 409, r.text)
 
+    def test_a_worker_that_cannot_start_ends_the_job_and_frees_the_gpu(self):
+        class Boom(Exception):
+            pass
+
+        with patch.object(agent.threading, "Thread") as thread:
+            thread.return_value.start.side_effect = Boom("no thread")
+            with self.assertRaises(Boom):
+                self.start()
+        jobs = list(agent.VIDEO_JOBS.values())
+        self.assertEqual([(j["state"], j["phase"], j["error"]) for j in jobs], [("error", "error", "video worker could not be started")])
+        self.assertIsNone(agent.GPU_OWNER)
+        self.assertEqual(self.start().status_code, 200)  # nothing is left blocking the next video
+
     def test_only_the_newest_jobs_are_kept_and_listed_newest_first(self):
         ids = []
         for _ in range(agent.VIDEO_KEEP + 2):

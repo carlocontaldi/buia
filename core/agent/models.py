@@ -420,7 +420,7 @@ def _hardware_sync() -> dict:
         # Fixed read-only hardware query; no shell and no request-controlled arguments.
         out = subprocess.run(  # nosec
             ["nvidia-smi", "--query-gpu=name,memory.total,memory.used", "--format=csv,noheader,nounits"],
-            capture_output=True, text=True, timeout=5)
+            capture_output=True, text=True, timeout=5, check=False)
         rows = [[c.strip() for c in ln.split(",")] for ln in out.stdout.splitlines() if ln.strip()] if out.returncode == 0 else []
         if rows:
             gpu = {"name": " + ".join(r[0] for r in rows), "total_mb": sum(int(r[1]) for r in rows), "used_mb": sum(int(r[2]) for r in rows)}
