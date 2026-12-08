@@ -1,11 +1,13 @@
 """The quantization list of a Hugging Face repo: one entry per language-model quant, without vision projectors and drafters.
 Run: python -m unittest discover -s tests"""
+import asyncio
 import importlib.util
 import os
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 HAVE = all(importlib.util.find_spec(m) for m in ("fastapi", "httpx"))
 
@@ -79,6 +81,35 @@ class QuantListTests(unittest.TestCase):
 
     def test_a_repo_with_nothing_but_a_projector_has_no_quants(self):
         self.assertEqual(self.tags(files(("mmproj-BF16.gguf", 1))), [])
+
+
+@unittest.skipUnless(HAVE, "fastapi and httpx are not installed")
+class MachineTests(unittest.TestCase):
+    """What the Settings panel and the fit verdicts take as the GPU memory a model can use."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.models = load_models()
+
+    def machine(self, gpu, loaded=False):
+        async def list_models():
+            return [{"status": "loaded" if loaded else "unloaded"}]
+        with mock.patch.object(self.models, "_hardware_sync", return_value={"gpu": gpu}), mock.patch.object(self.models, "list_models", list_models):
+            return asyncio.run(self.models.machine())
+
+    def test_an_idle_gpu_counts_what_other_apps_use_and_keeps_a_1024_mb_margin(self):
+        hw = self.machine({"total_mb": 8000, "used_mb": 1500})
+        self.assertEqual((hw["others_mb"], hw["usable_mb"]), (1500, 8000 - 1500 - 1024))
+
+    def test_while_a_model_is_loaded_other_apps_are_assumed_to_use_the_reserve(self):
+        hw = self.machine({"total_mb": 8000, "used_mb": 7000}, loaded=True)  # the model's own memory is in used_mb
+        self.assertEqual((hw["others_mb"], hw["usable_mb"]), (self.models.VRAM_RESERVE_MB, 8000 - self.models.VRAM_RESERVE_MB - 1024))
+
+    def test_nothing_is_usable_when_the_margin_does_not_fit(self):
+        self.assertEqual(self.machine({"total_mb": 1000, "used_mb": 900})["usable_mb"], 0)
+
+    def test_without_a_gpu_there_is_no_usable_memory(self):
+        self.assertNotIn("usable_mb", self.machine(None))
 
 
 if __name__ == "__main__":

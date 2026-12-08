@@ -6,6 +6,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 AGENT_DIR = Path(__file__).resolve().parents[1] / "agent"
 if AGENT_DIR.is_dir():
@@ -115,6 +116,49 @@ class BuildBodyTests(unittest.TestCase):
             with self.subTest(values=values):
                 self.assertIn(word, self.bad("cogvideo", **values))
 
+    LIMITS = {  # (engine, field): the lowest and the highest value the form accepts
+        ("sd", "width"): (128, 512), ("sd", "height"): (128, 512), ("sd", "frames"): (5, 33), ("sd", "fps"): (1, 60), ("sd", "steps"): (1, 20),
+        ("sd", "cfg_scale"): (1, 20), ("sd", "flow_shift"): (1, 20), ("sd", "seed"): (-1, 4294967295),
+        ("cogvideo", "steps"): (10, 50), ("cogvideo", "guidance"): (1, 20), ("cogvideo", "seed"): (-1, 4294967295),
+    }
+
+    def test_each_limit_is_exact(self):
+        for (engine, key), (lo, hi) in self.LIMITS.items():
+            for value in (lo, hi):
+                with self.subTest(engine=engine, key=key, value=value):
+                    self.body(engine, **{key: value})
+            for value in (lo - 1, hi + 1):
+                with self.subTest(engine=engine, key=key, value=value):
+                    self.assertIn(f"between {lo} and {hi}", self.bad(engine, **{key: value}))
+
+    def test_every_value_the_steppers_reach_is_accepted(self):
+        for engine in ("sd", "cogvideo"):
+            for f in videogen.fields(engine, CAPS):
+                if "step" not in f:
+                    continue
+                with self.subTest(engine=engine, key=f["key"]):
+                    self.assertGreater(f["step"], 0)
+                    if f["type"] == "int" and f["key"] not in ("width", "height", "frames"):
+                        self.assertEqual(f["step"], 1, "any whole number is valid here, so the stepper must reach all of them")
+                    value, count = f["min"], 0
+                    while value <= f["max"] and count < 60:
+                        self.body(engine, **{f["key"]: value})
+                        value, count = value + f["step"], count + 1
+
+    def test_seed_zero_and_the_largest_seed_are_kept(self):
+        self.assertEqual(self.body(seed=0)["seed"], 0)
+        self.assertEqual(self.body(seed=4294967295)["seed"], 4294967295)
+
+    def test_a_missing_seed_is_random_up_to_the_largest_one(self):
+        for values in ({}, {"seed": ""}, {"seed": "-1"}):
+            with self.subTest(values=values), mock.patch.object(videogen.secrets, "randbelow", return_value=5) as randbelow:
+                self.assertEqual(self.body(**values)["seed"], 5)
+                randbelow.assert_called_once_with(2 ** 32)
+
+    def test_a_negative_prompt_of_2000_characters_is_the_longest(self):
+        self.assertEqual(self.body(negative_prompt="x" * 2000)["negative_prompt"], "x" * 2000)
+        self.assertIn("2000", self.bad(negative_prompt="x" * 2001))
+
 
 class PercentTests(unittest.TestCase):
     def test_the_bar_only_goes_forward_through_the_phases(self):
@@ -128,6 +172,21 @@ class PercentTests(unittest.TestCase):
         self.assertEqual([videogen.percent("sampling", s, 10) for s in (0, 5, 10)], [20, 50, 80])
         self.assertEqual(videogen.percent("sampling", 99, 10), 80)  # never past the end of the phase
         self.assertEqual(videogen.percent("sampling", 3, 0), 20)    # no total yet
+
+    def test_each_phase_starts_where_the_one_before_ended(self):
+        def start(phase):
+            return videogen.percent(phase)  # no counter yet
+
+        def end(phase):
+            return videogen.percent(phase, 1, 1)  # counter at its last step
+
+        self.assertEqual((start("queued"), end("queued")), (0, 0))
+        self.assertEqual((start("starting"), start("text")), (0, 0))
+        self.assertEqual((end("starting"), end("text")), (start("loading"), start("loading")))
+        self.assertEqual(end("loading"), start("sampling"))
+        self.assertEqual(end("sampling"), start("decoding"))
+        self.assertEqual(end("decoding"), start("saving"))
+        self.assertEqual(end("saving"), 100)
 
 
 class SdProgressTests(unittest.TestCase):
@@ -170,6 +229,11 @@ class SdProgressTests(unittest.TestCase):
         p = videogen.SdProgress()
         p.feed("[DEBUG] 3/10 - done\n| 3/10 | 5/10 - fast\n")
         self.assertEqual(p.snapshot(), ("starting", 0, 0))
+
+    def test_a_counter_restarting_before_the_first_one_finished_is_a_new_series(self):
+        p = videogen.SdProgress()
+        p.feed(counter(1, 4) + counter(2, 4) + counter(1, 4))
+        self.assertEqual(p.snapshot(), ("decoding", 1, 4))
 
 
 class LogTailTests(unittest.TestCase):
@@ -221,6 +285,28 @@ class LogTailTests(unittest.TestCase):
             self.append(chunk)
             p.feed(tail.read())
         self.assertEqual(p.snapshot(), ("decoding", 1, 2))
+
+    def test_a_counter_line_cut_right_at_its_first_byte_is_read_whole_next_time(self):
+        tail = videogen.LogTail(self.path)
+        line = counter(3, 10)
+        self.append(line[:20])
+        self.assertEqual(tail.read(), "")
+        self.append(line[20:])
+        self.assertEqual(tail.read(), line)
+
+    def test_a_read_that_fails_is_tried_again_next_time(self):
+        tail = videogen.LogTail(self.path)
+        self.append("abc")
+        with mock.patch.object(Path, "open", side_effect=PermissionError):
+            self.assertEqual(tail.read(), "")
+        self.assertEqual(tail.read(), "abc")
+
+    def test_a_long_burst_is_read_in_pieces_of_at_most_a_million_bytes(self):
+        tail = videogen.LogTail(self.path)
+        self.append("x" * 1_000_500)
+        self.assertEqual(len(tail.read()), 1_000_000)
+        self.assertEqual(len(tail.read()), 500)
+        self.assertEqual(tail.read(), "")
 
 
 if __name__ == "__main__":
