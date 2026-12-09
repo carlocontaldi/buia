@@ -2,7 +2,7 @@
 Run: python -m unittest discover -s tests"""
 import asyncio
 import struct
-import subprocess
+import subprocess  # nosec B404
 import unittest
 from unittest import mock
 
