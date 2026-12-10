@@ -443,6 +443,27 @@ relative to the repository layout. Compose reports agent readiness through `/api
 ready); the setup script waits up to two minutes and, if it is not reached, warn and print the service status and recent
 logs.
 
+### Mutation testing
+
+Passing tests do not show that they would notice a bug. `tools/mut_module.py` changes one thing at a time in one module
+(a comparison, `and`/`or`, a number plus or minus one, a returned value) in a scratch copy of the repository and runs the
+tests you name; a change that no test notices is a survivor, and the list of survivors by line is the list of behaviour
+the tests do not pin down (some are equivalent, such as a timeout value). Run it in the same environment as the tests,
+from anywhere inside the repository:
+
+```powershell
+python tools/mut_module.py core/agent/auth.py test_auth.py,test_video_api.py --jobs 4 --out mutation-auth.json
+```
+
+The unmutated copy runs first and must pass with every test running: a test file that skips itself (a missing package,
+or a Linux-only test on Windows; add `--allow-skips` for the latter) would otherwise make every mutant survive. `--lines
+A-B` and `--limit N` narrow the run. `--covered lines.json` skips lines no test executes (`pip install coverage`, then
+`coverage run -m unittest discover -s tests` and `coverage json -o lines.json` in `core/`). `--only mutation-auth.json`
+tries the survivors of an earlier result again after you added tests. A module the size of `agent.py` takes hours on a
+laptop (every mutant runs the chosen tests once, `--jobs` runs that many at once); `auth.py` takes a few minutes.
+`--out`, `--only` and `--covered` must name files inside the current folder, and results named `mutation-*.json` are
+git-ignored. `tests/test_mut_module.py` tests the tool itself.
+
 ## Updating dependencies
 
 `agent/requirements.txt` is a lock file: every package is pinned with hashes and installed with `--require-hashes`, so a

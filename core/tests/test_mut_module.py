@@ -1,0 +1,262 @@
+"""Tests for tools/mut_module.py, the mutation-testing runner: the mutants it makes and a whole run on a tiny repo."""
+import ast
+import contextlib
+import importlib.util
+import io
+import json
+import os
+import shutil
+# runs the tool in a scratch repo
+import subprocess  # nosec B404
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+TOOL = Path(__file__).resolve().parents[2] / "tools" / "mut_module.py"
+spec = importlib.util.spec_from_file_location("mut_module", TOOL)
+mut = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mut)
+
+CALC = '''def clamp(x, low, high):
+    if x < low:
+        return low
+    if x > high:
+        return high
+    return x
+
+
+def double(x):
+    return x * 2
+'''
+
+STRONG = '''import sys
+import unittest
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "agent"))
+import calc
+
+
+class T(unittest.TestCase):
+    def test_clamp(self):
+        self.assertEqual(calc.clamp(5, 1, 3), 3)
+        self.assertEqual(calc.clamp(0, 1, 3), 1)
+        self.assertEqual(calc.clamp(1, 1, 3), 1)
+        self.assertEqual(calc.clamp(3, 1, 3), 3)
+        self.assertEqual(calc.clamp(2, 1, 3), 2)
+
+    def test_double(self):
+        self.assertEqual(calc.double(4), 8)
+'''
+
+WEAK = STRONG.replace("    def test_double(self):\n        self.assertEqual(calc.double(4), 8)\n", "")
+
+
+def kinds(source):
+    return sorted(m[2] for m in mut.enumerate_mutants(ast.parse(source)))
+
+
+class MutantTests(unittest.TestCase):
+    def test_each_kind_is_found(self):
+        source = "def f(a, b):\n    if not a and b == 3 or a is None:\n        return a + 1\n    return True\n"
+        self.assertEqual(kinds(source), ["bin", "bool", "bool", "boolc", "cmp", "cmp", "int+", "int+", "int-", "int-", "not", "ret", "ret"])
+
+    def test_text_is_not_a_number_and_text_addition_is_left_alone(self):
+        self.assertEqual(kinds("x = 'a' + 'b'\ny = f'{1}' + 'z'\nz = 'abc'\n"), ["int+", "int-"])
+
+    def test_return_none_and_bare_return_are_not_mutated(self):
+        self.assertEqual(kinds("def f():\n    return None\n\ndef g():\n    return\n"), [])
+
+    def test_bool_is_not_counted_as_a_number(self):
+        self.assertEqual(kinds("x = True\n"), ["boolc"])
+
+    def test_apply_changes_the_code_and_undo_restores_it(self):
+        source = "def f(a):\n    if not a:\n        return a + 2 * 3\n    return a < 1\n"
+        tree = ast.parse(source)
+        before = ast.unparse(tree)
+        seen = set()
+        for _, _, kind, desc, apply, undo in mut.enumerate_mutants(tree):
+            apply()
+            changed = ast.unparse(tree)
+            self.assertNotEqual(changed, before, (kind, desc))
+            compile(changed, "<mutant>", "exec")
+            seen.add(changed)
+            undo()
+            self.assertEqual(ast.unparse(tree), before, (kind, desc))
+        self.assertGreater(len(seen), 8)
+
+    def test_dropping_not_turns_it_into_a_double_negation(self):
+        tree = ast.parse("def f(a):\n    return not a\n")
+        (m,) = [m for m in mut.enumerate_mutants(tree) if m[2] == "not"]
+        m[4]()
+        self.assertIn("return not not a", ast.unparse(tree))
+
+    def test_ids_are_stable_between_parses(self):
+        first = [m[0] for m in mut.enumerate_mutants(ast.parse(CALC))]
+        again = [m[0] for m in mut.enumerate_mutants(ast.parse(CALC))]
+        self.assertEqual(first, again)
+        self.assertEqual(len(first), len(set(first)))
+
+
+class CopyTests(unittest.TestCase):
+    def test_the_scratch_copy_leaves_out_virtual_environments_caches_and_runtime_folders(self):
+        repo = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, repo, True)
+        for name in ("core/agent", "myenv/lib", ".git", "core/__pycache__", "sdmodels", "memory"):
+            (repo / name).mkdir(parents=True)
+            (repo / name / "f.txt").write_text("x", encoding="utf-8")
+        (repo / "myenv" / "pyvenv.cfg").write_text("home = /usr", encoding="utf-8")
+        (repo / "core" / "agent" / "a.pyc").write_text("x", encoding="utf-8")
+        copy = repo.parent / (repo.name + "-copy")
+        self.addCleanup(shutil.rmtree, copy, True)
+        with patch.object(mut, "ROOT", repo):
+            mut.copy_repo(str(copy))
+        found = sorted(p.relative_to(copy).as_posix() for p in copy.rglob("*") if p.is_file())
+        self.assertEqual(found, ["core/agent/f.txt"])
+
+
+class DriverTests(unittest.TestCase):
+    def test_it_stops_at_the_first_failure_and_reports_what_ran(self):
+        folder = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, folder, True)
+        (folder / "tests").mkdir()
+        (folder / "tests" / "test_two.py").write_text(
+            "import unittest\n\n\nclass T(unittest.TestCase):\n    def test_a(self):\n        self.fail('a')\n\n"
+            "    def test_b(self):\n        self.fail('b')\n", encoding="utf-8")
+        old_cwd, old_path = os.getcwd(), list(sys.path)
+        self.addCleanup(lambda: (os.chdir(old_cwd), sys.path[:] == old_path or sys.path.__setitem__(slice(None), old_path),
+                                 sys.modules.pop("test_two", None)))
+        os.chdir(folder)
+        shown = io.StringIO()
+        with contextlib.redirect_stdout(shown):
+            code = mut.driver(["test_two"])
+        self.assertEqual(code, 1)
+        self.assertEqual(shown.getvalue().strip(), "DRIVER 1 0")
+
+
+class RunTests(unittest.TestCase):
+    """A whole run against a tiny repo that holds its own copy of the script (the script finds the repo from its own place)."""
+
+    def setUp(self):
+        self.repo = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.repo, True)
+        (self.repo / "tools").mkdir()
+        shutil.copy(TOOL, self.repo / "tools" / "mut_module.py")
+        (self.repo / "core" / "agent").mkdir(parents=True)
+        (self.repo / "core" / "tests").mkdir()
+        (self.repo / "core" / "agent" / "calc.py").write_text(CALC, encoding="utf-8")
+
+    def write_tests(self, text, name="test_calc.py"):
+        (self.repo / "core" / "tests" / name).write_text(text, encoding="utf-8")
+
+    def run_tool(self, *args):
+        cmd = [sys.executable, str(self.repo / "tools" / "mut_module.py"), *args]
+        return subprocess.run(  # nosec B603  # nosemgrep: dangerous-subprocess-use-audit
+            cmd, cwd=self.repo, capture_output=True, text=True, timeout=300, check=False)
+
+    def results(self, name="r.json"):
+        return json.loads((self.repo / name).read_text(encoding="utf-8"))["mutants"]
+
+    def test_a_strong_suite_kills_nearly_everything_and_a_weak_one_does_not(self):
+        self.write_tests(STRONG)
+        strong = self.run_tool("core/agent/calc.py", "test_calc.py", "--out", "r.json", "--jobs", "2")
+        self.assertEqual(strong.returncode, 0, strong.stderr)
+        survivors = [m for m in self.results() if m["status"] == "survived"]
+        self.assertEqual([m["kind"] for m in survivors], [], survivors)
+        self.write_tests(WEAK)
+        weak = self.run_tool("core/agent/calc.py", "test_calc.py", "--out", "r.json")
+        self.assertEqual(weak.returncode, 0, weak.stderr)
+        late = {m["line"] for m in self.results() if m["status"] == "survived"}
+        self.assertEqual(late, {10}, "only the untested double() should survive")
+        self.assertIn("line    10", weak.stdout)
+
+    def test_the_target_file_is_left_as_it_was(self):
+        self.write_tests(STRONG)
+        self.run_tool("core/agent/calc.py", "test_calc.py")
+        self.assertEqual((self.repo / "core" / "agent" / "calc.py").read_text(encoding="utf-8"), CALC)
+
+    def test_only_reruns_the_survivors_of_an_earlier_file(self):
+        self.write_tests(WEAK)
+        self.run_tool("core/agent/calc.py", "test_calc.py", "--out", "r.json")
+        first = [m["id"] for m in self.results() if m["status"] != "killed"]
+        self.assertTrue(first)
+        self.write_tests(STRONG)
+        again = self.run_tool("core/agent/calc.py", "test_calc.py", "--only", "r.json", "--out", "r2.json")
+        self.assertEqual(again.returncode, 0, again.stderr)
+        self.assertEqual(sorted(m["id"] for m in self.results("r2.json")), sorted(first))
+        self.assertEqual({m["status"] for m in self.results("r2.json")}, {"killed"})
+
+    def test_lines_and_limit_and_covered_narrow_the_mutants(self):
+        self.write_tests(STRONG)
+        self.run_tool("core/agent/calc.py", "test_calc.py", "--out", "all.json")
+        self.run_tool("core/agent/calc.py", "test_calc.py", "--lines", "9-10", "--out", "lines.json")
+        self.assertEqual({m["line"] for m in self.results("lines.json")}, {10})
+        self.run_tool("core/agent/calc.py", "test_calc.py", "--limit", "3", "--out", "limit.json")
+        self.assertEqual(len(self.results("limit.json")), 3)
+        (self.repo / "cov.json").write_text(json.dumps({"files": {"core\\agent\\calc.py": {"executed_lines": [2, 3]}}}), encoding="utf-8")
+        self.run_tool("core/agent/calc.py", "test_calc.py", "--covered", "cov.json", "--out", "cov-out.json")
+        self.assertEqual({m["line"] for m in self.results("cov-out.json")}, {2, 3})
+        self.assertGreater(len(self.results("all.json")), len(self.results("cov-out.json")))
+
+    def test_a_hanging_mutant_counts_as_caught_not_as_a_survivor(self):
+        (self.repo / "core" / "agent" / "calc.py").write_text(
+            "def wait(n):\n    while n > 0:\n        n = n - 1\n    return n\n", encoding="utf-8")
+        self.write_tests("import sys\nimport unittest\nfrom pathlib import Path\n"
+                   "sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'agent'))\nimport calc\n\n\n"
+                   "class T(unittest.TestCase):\n    def test_wait(self):\n        self.assertEqual(calc.wait(3), 0)\n")
+        done = self.run_tool("core/agent/calc.py", "test_calc.py", "--out", "r.json", "--timeout", "5", "--lines", "3-3")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn("timeout", {m["status"] for m in self.results()})
+        self.assertNotIn("survived", {m["status"] for m in self.results()})
+
+    def test_the_control_run_refuses_skipped_or_missing_tests(self):
+        self.write_tests("import unittest\nraise unittest.SkipTest('no fastapi here')\n")
+        skipped = self.run_tool("core/agent/calc.py", "test_calc.py", "--out", "r.json")
+        self.assertNotEqual(skipped.returncode, 0)
+        self.assertIn("must pass", skipped.stderr)
+        self.assertFalse((self.repo / "r.json").exists())
+        self.write_tests("import unittest\n\n\nclass T(unittest.TestCase):\n    @unittest.skip('windows')\n    def test_x(self):\n        pass\n")
+        one_skipped = self.run_tool("core/agent/calc.py", "test_calc.py")
+        self.assertNotEqual(one_skipped.returncode, 0)
+        allowed = self.run_tool("core/agent/calc.py", "test_calc.py", "--allow-skips")
+        self.assertNotIn("must pass", allowed.stderr)
+
+    def test_a_test_file_without_tests_is_refused_as_a_control(self):
+        self.write_tests("import unittest\n")
+        empty = self.run_tool("core/agent/calc.py", "test_calc.py", "--out", "r.json")
+        self.assertNotEqual(empty.returncode, 0)
+        self.assertIn("must pass", empty.stderr)
+
+    def test_a_failing_control_run_stops_before_any_mutant(self):
+        self.write_tests(STRONG.replace("calc.double(4), 8", "calc.double(4), 9"))
+        failed = self.run_tool("core/agent/calc.py", "test_calc.py", "--out", "r.json")
+        self.assertNotEqual(failed.returncode, 0)
+        self.assertFalse((self.repo / "r.json").exists())
+
+    def test_names_that_are_not_in_the_repo_are_refused(self):
+        self.write_tests(STRONG)
+        self.assertIn("core/tests has no test_nope.py", self.run_tool("core/agent/calc.py", "test_nope.py").stderr)
+        self.assertIn("not a Python file under core/", self.run_tool("core/agent/other.py", "test_calc.py").stderr)
+        self.assertIn("not a Python file under core/", self.run_tool("../elsewhere/calc.py", "test_calc.py").stderr)
+
+    def test_output_and_input_files_must_be_inside_the_current_folder(self):
+        self.write_tests(STRONG)
+        outside = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, outside, True)
+        refused = self.run_tool("core/agent/calc.py", "test_calc.py", "--out", str(outside / "r.json"))
+        self.assertIn("must be inside the current folder", refused.stderr)
+        self.assertFalse((outside / "r.json").exists())
+        (outside / "s.json").write_text('{"mutants": []}', encoding="utf-8")
+        self.assertIn("must be inside the current folder",
+                      self.run_tool("core/agent/calc.py", "test_calc.py", "--only", str(outside / "s.json")).stderr)
+
+    def test_scratch_copies_are_removed(self):
+        self.write_tests(STRONG)
+        before = set(Path(tempfile.gettempdir()).glob("buia-mut-*"))
+        self.run_tool("core/agent/calc.py", "test_calc.py", "--limit", "2")
+        self.assertEqual(set(Path(tempfile.gettempdir()).glob("buia-mut-*")), before)
+
+
+if __name__ == "__main__":
+    unittest.main()
