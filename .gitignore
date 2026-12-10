@@ -21,3 +21,6 @@ sdmodels/
 /.buia-settings.json
 /.obsidian/
 /.vault/
+
+# results of tools/mut_module.py --out
+mutation-*.json
