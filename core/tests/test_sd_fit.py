@@ -105,7 +105,7 @@ class SdFitTests(unittest.TestCase):
         c = self.sd.clean_repo
         self.assertEqual(c("a/b"), "a/b")
         self.assertEqual(c("  https://huggingface.co/a/b/tree/main/sub "), "a/b")
-        self.assertEqual(c("http://huggingface.co/a/b/resolve/main/x.gguf"), "a/b")
+        self.assertEqual(c("http://huggingface.co/a/b/resolve/main/x.gguf"), "a/b")  # a pasted link, never requested; DevSkim: ignore DS137138
         self.assertEqual(c("a/b/"), "a/b")
         for bad in ("", "a", "a/b/c", "a/../b", "https://example.com/a/b"):
             with self.subTest(bad=bad), self.assertRaises(self.sd.HTTPException) as e:

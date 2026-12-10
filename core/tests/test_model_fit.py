@@ -2,7 +2,7 @@
 Run: python -m unittest discover -s tests"""
 import asyncio
 import struct
-import subprocess
+import types
 import unittest
 from unittest import mock
 
@@ -300,7 +300,7 @@ class HardwareProbeTests(unittest.TestCase):
 
     @staticmethod
     def smi(out, code=0):
-        return subprocess.CompletedProcess([], code, stdout=out, stderr="")
+        return types.SimpleNamespace(returncode=code, stdout=out, stderr="")
 
     def test_one_gpu(self):
         hw = self.probe(self.smi("NVIDIA GeForce RTX 5050 Laptop GPU, 8151, 1500\n"))
@@ -313,7 +313,7 @@ class HardwareProbeTests(unittest.TestCase):
 
     def test_the_manual_vram_is_used_only_when_nvidia_smi_gives_nothing(self):
         self.assertEqual(self.probe(self.smi("A, 8000, 1000"), manual="4000")["gpu"]["total_mb"], 8000)
-        for smi in (OSError("no nvidia-smi"), subprocess.TimeoutExpired("nvidia-smi", 5), self.smi("", 0), self.smi("A, 8000, 1000", 9), self.smi("garbage")):
+        for smi in (OSError("no nvidia-smi"), self.m.subprocess.TimeoutExpired("nvidia-smi", 5), self.smi("", 0), self.smi("A, 8000, 1000", 9), self.smi("garbage")):
             with self.subTest(smi=smi):
                 hw = self.probe(smi, manual=" 4000 ")
                 self.assertEqual(hw["gpu"], {"name": "manual (GPU_VRAM_MB)", "total_mb": 4000, "used_mb": self.m.VRAM_RESERVE_MB})
