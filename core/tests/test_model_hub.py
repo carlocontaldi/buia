@@ -73,7 +73,8 @@ class Fake:
             if self.tree_pages is not None:
                 page = int(request.url.params.get("page", "0"))
                 items, nxt = self.tree_pages[page]
-                headers = {"link": f'<https://huggingface.co{path}?page={page + 1}>; rel="next"'} if nxt else {}
+                target = f"https://huggingface.co{path}?page={page + 1}"
+                headers = {"link": "; ".join(["<" + target + ">", 'rel="next"'])} if nxt else {}
                 return httpx.Response(200, json=items, headers=headers)
             return httpx.Response(200, json=[{"type": "directory", "path": "sub"}] + [
                 {"type": "file", "path": p, "size": 1, "lfs": {"size": n}} for p, n in self.files])
