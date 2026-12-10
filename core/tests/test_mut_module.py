@@ -234,6 +234,19 @@ class RunTests(unittest.TestCase):
         self.assertNotEqual(failed.returncode, 0)
         self.assertFalse((self.repo / "r.json").exists())
 
+    def test_a_target_typed_through_another_name_for_the_repo_is_found(self):
+        # on Windows the runner's temp folder has an 8.3 short name (RUNNER~1) that resolves to a different spelling
+        alias = self.repo.parent / (self.repo.name + "-alias")
+        try:
+            alias.symlink_to(self.repo, target_is_directory=True)
+        except (OSError, NotImplementedError):
+            self.skipTest("no symlinks here")
+        self.addCleanup(alias.unlink)
+        self.write_tests(STRONG)
+        done = self.run_tool(str(alias / "core" / "agent" / "calc.py"), "test_calc.py", "--out", "r.json", "--limit", "2")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(len(self.results()), 2)
+
     def test_names_that_are_not_in_the_repo_are_refused(self):
         self.write_tests(STRONG)
         self.assertIn("core/tests has no test_nope.py", self.run_tool("core/agent/calc.py", "test_nope.py").stderr)

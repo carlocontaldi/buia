@@ -182,7 +182,7 @@ def find_in_repo(args):
     """The sources under core/, the target's path in the repo and the names of the test modules."""
     # The target and the test files are looked up in the repo itself: what is used is what was found there, not the typed text.
     sources = {p.relative_to(ROOT).as_posix(): p for p in ROOT.joinpath("core").rglob("*.py")}
-    wanted = Path(os.path.relpath(os.path.abspath(args.target), ROOT)).as_posix()
+    wanted = Path(os.path.relpath(os.path.realpath(args.target), ROOT)).as_posix()
     target_rel = next((known for known in sources if known == wanted), None)
     if target_rel is None:
         sys.exit(f"{args.target}: not a Python file under core/ in this repo")
