@@ -944,7 +944,7 @@ class DeleteTests(HubCase):
         self.add_preset(files=[("o/r", "x", "m/sub/a.bin"), ("o/r", "y", "m/b.bin"), ("o/r", "z", "c.bin")])
         self.touch("m/sub/a.bin", "m/b.bin.part", "c.bin", "m/keep.txt")
         self.assertEqual(await self.sd.api_delete("t"), {"ok": True})
-        left = sorted(str(p.relative_to(self.root)) for p in self.root.rglob("*"))
+        left = sorted(p.relative_to(self.root).as_posix() for p in self.root.rglob("*"))
         self.assertEqual(left, ["m", "m/keep.txt"])  # m/sub is gone, m still holds keep.txt, the root stays
 
     async def test_a_shared_file_stays_while_another_model_still_has_files(self):
