@@ -44,7 +44,9 @@ def valid(token: str | None) -> bool:
     if not pwd:  # no password set: KEY would be derivable by anyone, so no cookie counts
         return False
     expiry, _, mac = (token or "").partition(".")
-    return expiry.isascii() and expiry.isdigit() and int(expiry) > time.time() and hmac.compare_digest(mac, sign(expiry))
+    # The cookie is client input: compare_digest refuses non-ASCII text and int() refuses thousands of digits (both would be a 500, not a 401)
+    return (expiry.isascii() and expiry.isdigit() and len(expiry) < 16 and int(expiry) > time.time()
+            and mac.isascii() and hmac.compare_digest(mac, sign(expiry)))
 
 
 async def require_login(request: Request) -> None:
