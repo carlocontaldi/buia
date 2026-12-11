@@ -98,6 +98,20 @@ class MutantTests(unittest.TestCase):
         self.assertEqual(first, again)
         self.assertEqual(len(first), len(set(first)))
 
+    def test_annotations_are_not_mutated_but_the_code_around_them_is(self):
+        # Python 3.14 does not evaluate annotations, 3.13 does: `str | None` -> `str & None` would be killed on one and survive on the other
+        source = ("def f(a: int | None, *rest: 1 | 2, key: Annotated[int, 7] = 3, **kw: int | str) -> int | None:\n    return a\n\n\n"
+                  "async def g() -> int | None:\n    pass\n\n\n"
+                  "y: int | None = 5\n")
+        self.assertEqual(kinds(source), ["int+", "int+", "int-", "int-", "ret"])  # the default 3, the value 5, `return a`
+
+    def test_skipping_annotations_keeps_the_ids_of_the_other_mutants(self):
+        # --only matches by id, so an id must stay the node's position in ast.walk, annotation nodes included (ast.walk goes
+        # level by level: the annotation comes before the deeper `a + 1`)
+        tree = ast.parse("def f(a: int | None):\n    if a:\n        return a + 1\n")
+        add = next(i for i, node in enumerate(ast.walk(tree)) if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add))
+        self.assertIn(f"{add}:bin:0", [m[0] for m in mut.enumerate_mutants(tree)])
+
 
 class CopyTests(unittest.TestCase):
     def test_the_scratch_copy_leaves_out_virtual_environments_caches_and_runtime_folders(self):
