@@ -1,4 +1,5 @@
 """Tests for tools/mut_module.py, the mutation-testing runner: the mutants it makes and a whole run on a tiny repo."""
+import argparse
 import ast
 import contextlib
 import importlib.util
@@ -10,6 +11,8 @@ import shutil
 import subprocess  # nosec B404
 import sys
 import tempfile
+import threading
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -283,6 +286,66 @@ class RunTests(unittest.TestCase):
         before = set(Path(tempfile.gettempdir()).glob("buia-mut-*"))
         self.run_tool("core/agent/calc.py", "test_calc.py", "--limit", "2")
         self.assertEqual(set(Path(tempfile.gettempdir()).glob("buia-mut-*")), before)
+
+
+class TimeoutRetryTests(unittest.TestCase):
+    """run_all with a fake test run: the first run of every mutant but one times out, as on a loaded machine."""
+
+    def setUp(self):
+        self.repo = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.repo, True)
+        (self.repo / "core" / "agent").mkdir(parents=True)
+        (self.repo / "core" / "tests").mkdir()
+        (self.repo / "core" / "agent" / "calc.py").write_text(CALC, encoding="utf-8")
+        self.calls, self.active, self.alone, self.lock = {}, 0, [], threading.Lock()
+
+    def fake_run(self, core, names, timeout):
+        text = (Path(core) / "agent" / "calc.py").read_text(encoding="utf-8")
+        if text == CALC:
+            return "survived", 3, 0, 1.0
+        with self.lock:
+            self.calls[text] = self.calls.get(text, 0) + 1
+            attempt = self.calls[text]
+            self.active += 1
+            others = self.active - 1
+        time.sleep(0.05)  # long enough for parallel runs to overlap
+        with self.lock:
+            self.active -= 1
+        if "x + 2" in text:  # a real hang: times out every time
+            return "timeout", 0, 0, timeout
+        if attempt == 1:
+            return "timeout", 0, 0, timeout
+        self.alone.append(others == 0)
+        return "killed", 3, 0, 0.1
+
+    def run_it(self, jobs):
+        sources = {"core/agent/calc.py": self.repo / "core" / "agent" / "calc.py"}
+        mutants = mut.enumerate_mutants(ast.parse(CALC))
+        args = argparse.Namespace(jobs=jobs, timeout=None, allow_skips=False)
+        out = self.repo / "r.json"
+        shown = io.StringIO()
+        with patch.object(mut, "ROOT", self.repo), patch.object(mut, "run_tests", self.fake_run), \
+                contextlib.redirect_stdout(shown):
+            mut.run_all(args, ["test_calc"], "core/agent/calc.py", sources, mutants, str(out))
+        self.progress = [line for line in shown.getvalue().splitlines() if line.startswith("[")]
+        return json.loads(out.read_text(encoding="utf-8"))["mutants"], len(mutants)
+
+    def test_a_timeout_under_parallel_jobs_is_tried_again_alone(self):
+        found, total = self.run_it(jobs=3)
+        self.assertEqual(len(found), total)
+        hung = [m for m in found if m["status"] == "timeout"]
+        self.assertEqual([m["desc"] for m in hung], ["Mult -> Add"], "only the mutant that always hangs stays a timeout")
+        self.assertEqual({m["status"] for m in found if m not in hung}, {"killed"})
+        self.assertEqual(sorted(set(self.calls.values())), [2], "every mutant ran twice, the hang too")
+        self.assertTrue(self.alone and all(self.alone), "the second run of a mutant overlapped another run")
+        self.assertEqual(len(self.progress), 1, "a first timeout is not announced, only the final result")
+        self.assertTrue(self.progress[0].endswith("Mult -> Add: timeout"), self.progress)
+
+    def test_one_job_runs_alone_already_and_a_timeout_is_final(self):
+        found, total = self.run_it(jobs=1)
+        self.assertEqual(len(found), total)
+        self.assertEqual({m["status"] for m in found}, {"timeout"})
+        self.assertEqual(set(self.calls.values()), {1})
 
 
 if __name__ == "__main__":
