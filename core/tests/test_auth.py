@@ -69,6 +69,19 @@ class SessionKeyTests(unittest.TestCase):
             auth.key()
             self.assertEqual(auth._derive_key.cache_info().hits, 1)
 
+    def test_only_one_derived_key_is_kept_in_memory(self):
+        self.assertEqual(auth._derive_key.cache_info().maxsize, 1)
+
+
+class FreshProcessTests(unittest.TestCase):
+    def test_the_lockout_starts_clear(self):
+        # the other tests reset auth.lockout in setUp, which would hide a wrong starting value: load the file again
+        # under another name (not importlib.reload, which would touch the module the other tests use)
+        spec = importlib.util.spec_from_file_location("auth_fresh", AGENT_DIR / "auth.py")
+        fresh = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(fresh)
+        self.assertEqual(fresh.lockout, {"fails": 0, "until": 0.0})
+
 
 class LoginRouteTests(unittest.TestCase):
     """The login routes on a bare app wired like agent.py: router plus the app-wide require_login dependency."""
