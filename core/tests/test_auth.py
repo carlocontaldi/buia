@@ -79,6 +79,15 @@ class LoginRouteTests(unittest.TestCase):
             self.assertFalse(auth.valid(token))
         auth._derive_key.cache_clear()
 
+    def test_a_malformed_session_cookie_is_a_401_never_a_500(self):
+        # the cookie is client input: a non-ASCII byte in the MAC and a 5000-digit expiry used to raise inside valid()
+        client = TestClient(self.client.app, base_url="http://localhost", raise_server_exceptions=False)  # DevSkim: ignore DS162092
+        expiry = str(int(time.time()) + 3600).encode()
+        for cookie in (expiry + b".\xe9", b"9" * 5000 + b".aa", b"abc", b"."):
+            with self.subTest(cookie=cookie[:20]):
+                resp = client.get("/api/session", headers={"cookie": b"buia_session=" + cookie})
+                self.assertEqual(resp.status_code, 401)
+
     def test_login_without_a_password_in_env_is_a_503(self):
         with patch.dict(os.environ, {"BUIA_PASSWORD": ""}):
             self.assertEqual(self.client.post("/api/login", json={"password": ""}).status_code, 503)
