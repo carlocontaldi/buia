@@ -12,7 +12,9 @@ Options:
   --jobs N          mutants run in parallel, one scratch copy each     --timeout S   per mutant, default 3x the control run + 10
   --out FILE        JSON result, rewritten every 25 mutants (relative to the current folder)
 Kinds: cmp (== != < <= > >= is in), bool (and/or), not (drop `not`), bin (+ - * / // % ** << >> & |), int+ / int- (a number
-plus or minus one), boolc (True/False), ret (return value -> None). The target and the test files must exist in the repo."""
+plus or minus one), boolc (True/False), ret (return value -> None). Annotations are left alone (Python 3.14 does not evaluate
+them, 3.13 does, so the score would depend on the interpreter); this includes annotations a framework reads, such as the
+fields of a pydantic model. The target and the test files must exist in the repo."""
 import argparse
 import ast
 import json
@@ -82,10 +84,30 @@ def changes(node):
     return out
 
 
+def annotation_nodes(tree):
+    """The id() of every node inside an annotation (parameters, return types, `x: T = ...`). Python 3.14 no longer
+    evaluates them when a `def` runs, 3.13 does, so a change there would be killed or survive depending on the
+    interpreter and not on the tests."""
+    inside = set()
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.arg, ast.AnnAssign)):
+            note = node.annotation
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            note = node.returns
+        else:
+            continue
+        if note is not None:
+            inside.update(id(n) for n in ast.walk(note))
+    return inside
+
+
 def enumerate_mutants(tree):
     """Every change of the tree as (id, line, kind, description, apply, undo). The id is the node's position in ast.walk."""
     result = []
+    skip = annotation_nodes(tree)
     for index, node in enumerate(ast.walk(tree)):
+        if id(node) in skip:
+            continue
         for n, (kind, desc, apply, undo) in enumerate(changes(node)):
             result.append((f"{index}:{kind}:{n}", getattr(node, "lineno", 0), kind, desc, apply, undo))
     return result
