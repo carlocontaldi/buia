@@ -1,7 +1,8 @@
 r"""Mutation testing for one module of buia: change one thing at a time in a scratch copy of the repo and check that the tests notice.
 Run it from anywhere inside the repo, in an environment that has the agent's requirements (fastapi, httpx):
     python tools/mut_module.py core/agent/auth.py test_auth.py,test_video_api.py --jobs 4 --out auth.json
-A mutant is KILLED when a test fails or errors, TIMEOUT when the tests hang (counted as killed), SURVIVED when every test
+A mutant is KILLED when a test fails or errors, TIMEOUT when the tests hang (counted as killed; a mutant that times out while
+--jobs run in parallel is tried once more alone, because a loaded machine can be slow), SURVIVED when every test
 still passes: that is a line the tests do not pin down (or an equivalent change, such as a timeout value).
 The unmutated copy runs first and must pass with at least one test run and none skipped (--allow-skips for the tests that
 skip on your OS), otherwise a missing package would make every mutant "survive".
@@ -262,14 +263,14 @@ def run_all(args, names, target_rel, sources, mutants, out):
             todo.put(m)
         done, lock = {}, threading.Lock()
 
-        def worker(copy):
+        def worker(copy, source, retry):
             core = os.path.join(copy, "core")
             target = os.path.join(copy, *target_rel.split("/"))
             local = ast.parse(sources[target_rel].read_text(encoding="utf-8"))
             by_id = {m[0]: m for m in enumerate_mutants(local)}
             while True:
                 try:
-                    mid = todo.get_nowait()[0]
+                    mid = source.get_nowait()[0]
                 except queue.Empty:
                     return
                 _, line, kind, desc, apply, undo = by_id[mid]
@@ -277,6 +278,9 @@ def run_all(args, names, target_rel, sources, mutants, out):
                 Path(target).write_text(ast.unparse(local) + "\n", encoding="utf-8")
                 undo()
                 state, _, _, took = run_tests(core, names, timeout)
+                if state == "timeout" and retry is not None:
+                    retry.put(by_id[mid])  # judged after the parallel runs, alone
+                    continue
                 with lock:
                     done[mid] = {"id": mid, "line": line, "kind": kind, "desc": desc, "status": state, "seconds": round(took, 1)}
                     count = len(done)
@@ -285,11 +289,14 @@ def run_all(args, names, target_rel, sources, mutants, out):
                     if count % SAVE_EVERY == 0:
                         save(out, target_rel, names, done)
 
-        threads = [threading.Thread(target=worker, args=(c,)) for c in copies]
+        again = queue.Queue() if len(copies) > 1 else None  # one job already runs alone
+        threads = [threading.Thread(target=worker, args=(c, todo, again)) for c in copies]
         for t in threads:
             t.start()
         for t in threads:
             t.join()
+        if again is not None:
+            worker(copies[0], again, None)
         save(out, target_rel, names, done)
         report(target_rel, done)
     finally:

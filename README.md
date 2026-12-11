@@ -460,7 +460,8 @@ or a Linux-only test on Windows; add `--allow-skips` for the latter) would other
 A-B` and `--limit N` narrow the run. `--covered lines.json` skips lines no test executes (`pip install coverage`, then
 `coverage run -m unittest discover -s tests` and `coverage json -o lines.json` in `core/`). `--only mutation-auth.json`
 tries the survivors of an earlier result again after you added tests. A module the size of `agent.py` takes hours on a
-laptop (every mutant runs the chosen tests once, `--jobs` runs that many at once); `auth.py` takes a few minutes.
+laptop (every mutant runs the chosen tests once, `--jobs` runs that many at once; a mutant that times out while jobs run in
+parallel is tried once more alone before it counts as a timeout); `auth.py` takes a few minutes.
 `--out`, `--only` and `--covered` must name files inside the current folder, and results named `mutation-*.json` are
 git-ignored. `tests/test_mut_module.py` tests the tool itself.
 
