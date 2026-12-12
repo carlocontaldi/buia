@@ -63,6 +63,7 @@ Two PCs, always with thinking mode on:
 | Images | work | work |
 | Video, from the chat | every installed engine | Wan 2.2 only |
 | Video dashboard | every installed engine | Wan 2.1 and Wan 2.2; CogVideoX fails (see below) |
+| Image dashboard | works | works |
 
 CogVideoX gave the better videos on Windows. On the Ubuntu PC its jobs end with "killed: probably out of memory" (exit
 code -9, the process was killed), in the dashboard and in the chat, and Wan 2.1 worked from the dashboard only, not from
