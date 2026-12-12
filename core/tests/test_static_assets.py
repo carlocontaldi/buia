@@ -108,10 +108,13 @@ class StaticAssets(unittest.TestCase):
         header = re.search(r"<header>(.*?)</header>", html, re.S)
         self.assertIsNotNone(header, "the header is gone")
         buttons = re.findall(r'<button[^>]*\bid="(\w+)"', header.group(1))
-        self.assertEqual(buttons, ["chats", "models", "vopen", "new"], "header buttons: Chats, Settings, Video dashboard, New")
-        for ident in ("vopen", "theme"):  # the page looks both up by id: a second one would silently win or lose
+        self.assertEqual(buttons, ["chats", "models", "iopen", "vopen", "new"], "header buttons: Chats, Settings, Image dashboard, Video dashboard, New")
+        for ident in ("iopen", "vopen", "theme"):  # the page looks both up by id: a second one would silently win or lose
             self.assertEqual(len(re.findall(rf'\bid="{ident}"', html)), 1, ident)
         self.assertTrue(html.index('<div id="mpanel"') < html.index('id="theme"') < html.index('<div id="vpanel"'), "the theme selector belongs in the Settings panel")
+        self.assertTrue(html.index('<div id="vpanel"') < html.index('<div id="ipanel"') < html.index('<div id="gpanel"'))
+        for ident in ("ipanel", "iprompt", "iform", "igo", "ibar", "icancel", "iout"):  # the Image panel is a copy of the Video panel: ids must not collide
+            self.assertEqual(len(re.findall(rf'\bid="{ident}"', html)), 1, ident)
 
 if __name__ == "__main__":
     unittest.main()

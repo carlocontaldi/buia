@@ -29,6 +29,7 @@ import auth
 import httpx
 import models
 import sdmodels
+import imagegen
 import videogen
 from fastapi import Depends, FastAPI, HTTPException, Query
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
@@ -469,6 +470,7 @@ SD_VIDEO_URL = os.getenv("SD_VIDEO_URL", "http://sd-video:1234")  # sd-server wi
 # Measured on the RTX 5050 laptop (8 GB): 512x512, 33 frames, 10 steps took 153 s and peaked at 6.1 GB of VRAM. Raise only after measuring.
 VIDEO_MAX_SIDE, VIDEO_MAX_FRAMES, VIDEO_MAX_STEPS = 512, 33, 20
 IMAGE_MAX_SIDE = 768  # not measured yet: raise only after measuring
+IMAGE_MAX_STEPS = 50  # the Image panel's limit; not measured either
 VIDEO_TIMEOUT = 900  # seconds to wait for one job
 POLL_LOST = 30  # seconds a server may stay silent (restart, hiccup) before a job is given up; one failed poll must not end a job that still runs
 # CogVideoX-2b (cogvideo service, chosen in the Settings panel) has one fixed format; these must equal cogvideo/server.py. Steps: 50 is the model card's value.
@@ -617,14 +619,21 @@ def generate_image(prompt: str, width: int = 512, height: int = 512, seed: int =
 SD_LOG_DIR = Path("/sdlogs")  # the sdlogs volume, read-only: sd-run.sh copies sd-server's output there (it has the sampling steps)
 VIDEO_CAPS = {"side": VIDEO_MAX_SIDE, "frames": VIDEO_MAX_FRAMES, "steps": VIDEO_MAX_STEPS,  # the limits generate_video uses, for the form too
               "cog_steps": COG_STEPS, "cog_default_steps": COG_DEFAULT_STEPS, "cog_format": COG_FORMAT}
+IMAGE_CAPS = {"side": IMAGE_MAX_SIDE, "steps": IMAGE_MAX_STEPS}  # the Image panel's limits (generate_image has no steps)
 VIDEO_JOBS: dict[str, dict] = {}  # id -> what the panel shows; the newest few. Only the thread running a job and (to cancel) video_cancel change an entry, both under VIDEO_LOCK.
+IMAGE_JOBS: dict[str, dict] = {}  # the same for the Image panel, under the same lock: one GPU, so one job of either kind at a time
 VIDEO_LOCK = threading.Lock()
 VIDEO_KEEP = 5
 
 
+def _dash_running() -> bool:
+    """A job started from the Video or the Image panel is running. Called with VIDEO_LOCK held."""
+    return any(j["state"] == "running" for jobs in (VIDEO_JOBS, IMAGE_JOBS) for j in jobs.values())
+
+
 def video_busy() -> bool:
     with VIDEO_LOCK:
-        return any(j["state"] == "running" for j in VIDEO_JOBS.values())
+        return _dash_running()
 
 
 def video_engine() -> str:
@@ -639,9 +648,10 @@ def video_view(job: dict) -> dict:
     return out
 
 
-def run_video_job(job: dict, engine: str, body: dict) -> None:
+def run_video_job(job: dict, engine: str, body: dict, kind: str = "vid_gen") -> None:  # kind img_gen: a job of the Image panel (engine "sd")
     try:
-        tail = None if engine == "cogvideo" else videogen.LogTail(SD_LOG_DIR / videogen.LOG_NAME)  # made before the job starts: only its output counts
+        log = videogen.LOG_NAME if kind == "vid_gen" else imagegen.LOG_NAME
+        tail = None if engine == "cogvideo" else videogen.LogTail(SD_LOG_DIR / log)  # made before the job starts: only its output counts
         sd_progress = videogen.SdProgress()
 
         def on_poll(j: dict) -> None:
@@ -664,7 +674,7 @@ def run_video_job(job: dict, engine: str, body: dict) -> None:
             except Exception:  # progress is best-effort; do not interrupt a video for telemetry
                 LOGGER.debug("Video progress update failed", exc_info=True)
 
-        text, media = _sd_job("vid_gen", body, cog=engine == "cogvideo", on_poll=on_poll, stop=lambda: job.get("cancel", False))
+        text, media = _sd_job(kind, body, cog=engine == "cogvideo", on_poll=on_poll, stop=lambda: job.get("cancel", False))
         with VIDEO_LOCK:
             job["finished"] = time.time()
             if media:
@@ -1354,7 +1364,7 @@ def video_start(body: VideoAsk):
     job_id = None
     try:
         with VIDEO_LOCK:
-            if JOBS or any(j["state"] == "running" for j in VIDEO_JOBS.values()):
+            if JOBS or _dash_running():
                 raise HTTPException(409, "an image or video is already being generated; wait for it to finish")
             job = {"id": secrets.token_hex(4), "state": "running", "phase": "starting", "step": 0, "steps": 0, "percent": 0, "queue": 0,
                    "seed": job_body["seed"], "prompt": job_body["prompt"], "started": time.time(), "gpu_owner": owner}
@@ -1395,6 +1405,93 @@ def video_cancel(jid: str):
         if jid not in VIDEO_JOBS:
             raise HTTPException(404, "no such job")
         job = VIDEO_JOBS[jid]
+        if job["state"] == "running":
+            job["cancel"] = True
+        return video_view(job)
+
+
+class ImageAsk(BaseModel):
+    model: str = ""  # an image preset id from the Settings panel; empty = whatever the image server runs now
+    values: dict     # the form: prompt, negative_prompt and the fields of imagegen.fields
+
+
+IMAGE_NOTE = (f"Size stops at {IMAGE_MAX_SIDE}x{IMAGE_MAX_SIDE} and steps at {IMAGE_MAX_STEPS}: neither was measured on the 8 GB GPU yet. "
+              "An empty optional field keeps what the model was started with (distilled models such as Z-Image Turbo and FLUX.1 schnell need their own steps and cfg).")
+
+
+@app.get("/api/image/params")
+def image_params(model: str = ""):
+    """The form of one image model: its parameters, with what its own flags set as hints."""
+    args = ""
+    if model:
+        p = sdmodels.preset(model)
+        if p["kind"] != "image":
+            raise HTTPException(404, "not an image model")
+        args = p.get("args", "")
+    hints = {k: v for k, v in (("steps", sdmodels.arg_value(args, "--steps")), ("cfg_scale", sdmodels.arg_value(args, "--cfg-scale")),
+                               ("sampler", sdmodels.arg_value(args, "--sampling-method"))) if v}
+    return {"engine": "sd", "note": IMAGE_NOTE, "fields": imagegen.fields(IMAGE_CAPS, hints)}
+
+
+@app.post("/api/image/jobs")
+def image_start(body: ImageAsk):
+    if body.model:
+        p = sdmodels.preset(body.model)  # 404 for an unknown id
+        if p["kind"] != "image" or not sdmodels.is_active(p):
+            raise HTTPException(409, "that model is not in use: choose Use for it in the list and wait for the image server to restart")
+    try:
+        job_body = imagegen.build_body(body.values, IMAGE_CAPS)
+    except videogen.BadValue as e:
+        raise HTTPException(400, str(e)) from None
+    if JOBS or video_busy():  # retain protection for existing jobs not represented by the reservation
+        raise HTTPException(409, "an image or video is already being generated; wait for it to finish")
+    owner = "image:" + secrets.token_hex(8)
+    if not reserve_gpu(owner):
+        raise HTTPException(409, "GPU work is already in progress; wait for it to finish")
+    job_id = None
+    try:
+        with VIDEO_LOCK:
+            if JOBS or _dash_running():
+                raise HTTPException(409, "an image or video is already being generated; wait for it to finish")
+            job = {"id": secrets.token_hex(4), "state": "running", "phase": "starting", "step": 0, "steps": 0, "percent": 0, "queue": 0,
+                   "seed": job_body["seed"], "prompt": job_body["prompt"], "started": time.time(), "gpu_owner": owner}
+            job_id = job["id"]
+            IMAGE_JOBS[job_id] = job
+            for old in list(IMAGE_JOBS)[:-VIDEO_KEEP]:
+                del IMAGE_JOBS[old]
+            view = video_view(job)
+        threading.Thread(target=run_video_job, args=(job, "sd", job_body, "img_gen"), daemon=True).start()
+        return view
+    except Exception:
+        with VIDEO_LOCK:
+            if job_id in IMAGE_JOBS:  # still None when the job was never created
+                IMAGE_JOBS[job_id].update(state="error", phase="error", error="image worker could not be started")
+        release_gpu(owner)
+        raise
+
+
+@app.get("/api/image/jobs")
+def image_jobs():
+    """The newest jobs first, so that the panel can pick up a running one after a reload."""
+    with VIDEO_LOCK:
+        return [video_view(j) for j in reversed(IMAGE_JOBS.values())]
+
+
+@app.get("/api/image/jobs/{jid}")
+def image_job(jid: str):
+    with VIDEO_LOCK:
+        if jid not in IMAGE_JOBS:
+            raise HTTPException(404, "no such job")
+        return video_view(IMAGE_JOBS[jid])
+
+
+@app.post("/api/image/jobs/{jid}/cancel")
+def image_cancel(jid: str):
+    """Ends a running job (sd-server cannot interrupt a generating one, so _cancel_job restarts the image server)."""
+    with VIDEO_LOCK:
+        if jid not in IMAGE_JOBS:
+            raise HTTPException(404, "no such job")
+        job = IMAGE_JOBS[jid]
         if job["state"] == "running":
             job["cancel"] = True
         return video_view(job)

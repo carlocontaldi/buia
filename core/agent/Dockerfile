@@ -5,7 +5,7 @@ WORKDIR /app
 COPY requirements.txt .
 # requirements.txt is a lock file (every package pinned, with hashes): pip refuses anything that differs. Change it with README > Updating dependencies.
 RUN pip install --no-cache-dir --require-hashes -r requirements.txt
-COPY agent.py auth.py models.py sdmodels.py videogen.py VERSION ./
+COPY agent.py auth.py models.py sdmodels.py videogen.py imagegen.py VERSION ./
 COPY static ./static
 # Not root when the image is started on its own. docker-compose.yml always sets `user:` for this service (BUIA_UID/BUIA_GID, 0:0 on Windows),
 # which replaces this line, so under Compose nothing changes. The process only reads /app and writes into the folders Compose mounts.
