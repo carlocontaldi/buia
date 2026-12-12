@@ -36,7 +36,7 @@
   button { font: inherit; border: 0; border-radius: 8px; padding: 8px 14px; background: var(--accent); color: var(--accent-fg); }
   button.plain { background: none; color: var(--mute); padding: 4px 8px; }
   #stop { background: #dc2626; color: #fff; }
-  #panel, #mpanel, #vpanel, #gpanel { position: absolute; top: 66px; left: 0; right: 0; bottom: 0; z-index: 2; overflow-y: auto; background: var(--bg); padding: 8px 12px; }
+  #panel, #mpanel, #vpanel, #ipanel, #gpanel { position: absolute; top: 66px; left: 0; right: 0; bottom: 0; z-index: 2; overflow-y: auto; background: var(--bg); padding: 8px 12px; }
   h3 { margin: 14px 0 6px; font-size: 14px; }
   .muted { font-size: 12px; color: var(--mute); margin: 2px 0; }
   .bad { color: #dc2626; font-size: 12px; }
@@ -67,8 +67,8 @@
   .vf label { display: flex; flex-direction: column; gap: 3px; font-size: 12px; color: var(--mute); }
   .vf .wide { grid-column: 1 / -1; }
   .vf small { font-size: 11px; opacity: .85; }
-  #vbar { width: 100%; flex: none; height: 14px; }
-  :root:not([data-theme="buia"]) #vgo:disabled { opacity: .5; cursor: not-allowed; }  /* the BUIA theme styles disabled buttons itself */
+  #vbar, #ibar { width: 100%; flex: none; height: 14px; }
+  :root:not([data-theme="buia"]) :is(#vgo, #igo):disabled { opacity: .5; cursor: not-allowed; }  /* the BUIA theme styles disabled buttons itself */
   [hidden] { display: none !important; }
   /* Logo pieces: hidden in every theme but BUIA (the login logo is shown in all). */
   .brand, #welcome { display: none; }
@@ -83,7 +83,7 @@
   :root[data-theme="buia"] .brand img { width: 28px; height: 28px; }
   :root[data-theme="buia"] .brand b { display: none; font-size: 17px; letter-spacing: .1em; }
   :root[data-theme="buia"] #status { flex: none; height: 28px; line-height: 27px; padding: 0 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; background: #020a06aa; border-bottom: 1px solid #1e5a3a44; }
-  :root[data-theme="buia"] #panel, :root[data-theme="buia"] #mpanel, :root[data-theme="buia"] #vpanel, :root[data-theme="buia"] #gpanel { top: 84px; background: #020b07f2; backdrop-filter: blur(14px); }
+  :root[data-theme="buia"] #panel, :root[data-theme="buia"] #mpanel, :root[data-theme="buia"] #vpanel, :root[data-theme="buia"] #ipanel, :root[data-theme="buia"] #gpanel { top: 84px; background: #020b07f2; backdrop-filter: blur(14px); }
   :root[data-theme="buia"] #status::before { content: ""; display: inline-block; width: 16px; height: 16px; margin-right: 8px; vertical-align: -3px; background: url(/buia-icon-64.png) center / contain no-repeat; }
   :root[data-theme="buia"] #thinkl { font-size: 13px; }
   :root[data-theme="buia"] :is(#msel, #theme, #repo, #pw, #box, .vin, .sd-repo) { background: #0c1f19; border: 1px solid #1d4633; border-radius: 12px; color: var(--fg); }
@@ -122,11 +122,19 @@
   /* the header is too crowded for the mark on a phone: there it sits in the status line instead */
   @media (min-width: 480px) { :root[data-theme="buia"] .brand { display: flex; } :root[data-theme="buia"] #status::before { display: none; } }
   @media (min-width: 720px) { :root[data-theme="buia"] .brand b { display: inline; } }
-  /* Phone: five header buttons plus the model selector do not fit as they are, so "Video dashboard" shortens to "Video" and the header spacing tightens (the selector keeps about the room it had before) */
+  /* Six header buttons plus the model selector need room: "Image dashboard" and "Video dashboard" show in full from 800 px, shorten to "Image" and "Video" below
+     that, to "Img" and "Vid" on small phones (aria-label and title keep the full names), and the header spacing tightens on a phone (the selector keeps about the room it had before) */
+  .vabbr { display: none; }
+  @media (max-width: 799px) { .vlong { display: none; } }
   @media (max-width: 559px) {
-    .vlong { display: none; }
     header, :root[data-theme="buia"] header { gap: 2px; padding-left: 8px; padding-right: 8px; }
     header button.plain, :root[data-theme="buia"] header button.plain, :root[data-theme="buia"] #new { padding-left: 4px; padding-right: 4px; }
+  }
+  @media (max-width: 419px) {
+    .vfull { display: none; }
+    .vabbr { display: inline; }
+    header, :root[data-theme="buia"] header { gap: 1px; padding-left: 6px; padding-right: 6px; }
+    header button.plain, :root[data-theme="buia"] header button.plain, :root[data-theme="buia"] #new { padding-left: 3px; padding-right: 3px; }
   }
 </style>
 </head>
@@ -144,7 +152,8 @@
   <select id="msel" title="Model"></select>
   <label id="thinkl" title="Let the model reason before it answers: slower, uses more context"><input type="checkbox" id="think"> Think</label>
   <button class="plain" id="models">Settings</button>
-  <button class="plain" id="vopen" aria-label="Video dashboard" title="Video dashboard">Video<span class="vlong"> dashboard</span></button>
+  <button class="plain" id="iopen" aria-label="Image dashboard" title="Image dashboard"><span class="vfull">Image</span><span class="vabbr">Img</span><span class="vlong"> dashboard</span></button>
+  <button class="plain" id="vopen" aria-label="Video dashboard" title="Video dashboard"><span class="vfull">Video</span><span class="vabbr">Vid</span><span class="vlong"> dashboard</span></button>
   <button class="plain" id="new">New</button>
 </header>
 <div id="status" role="status" aria-live="polite">…</div>
@@ -183,6 +192,23 @@
   <div id="vannounce" aria-live="polite" aria-atomic="true" style="position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)"></div>
   <div id="vout"></div>
 </div>
+<div id="ipanel" hidden>
+  <div class="row"><h3 style="flex: 1; margin: 0">Image</h3><button id="iclose" class="plain">Close</button></div>
+  <select id="imodel" class="vin" title="Image model"></select>
+  <div id="iinfo" class="muted"></div>
+  <label for="iprompt" class="muted">Describe the image</label>
+  <textarea id="iprompt" class="vin" rows="3" required></textarea>
+  <div id="iform" class="vf"></div>
+  <div class="row"><button id="igo">Generate</button><button id="ireset" class="plain" title="Put this model's parameters back to their defaults">Reset parameters</button></div>
+  <div id="irun" hidden>
+    <progress id="ibar" max="100" title="One bar for all phases: the step counter beside it is exact, the bar's sections are only a layout."></progress>
+    <div id="itxt" class="muted"></div>
+    <button id="icancel" class="plain" title="Stop this image. The sd image server cannot interrupt a job, so it is restarted (a few seconds, the model loads again).">Cancel</button>
+  </div>
+  <div id="imsg" class="bad" role="alert" aria-live="assertive"></div>
+  <div id="iannounce" aria-live="polite" aria-atomic="true" style="position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)"></div>
+  <div id="iout"></div>
+</div>
 <div id="gpanel" hidden></div>
 <div id="log"></div>
 <div id="welcome"><img src="/buia-logo-256.png" alt="" width="124" height="124" loading="lazy"><h1>Hey! 👋</h1><p>How can I help you today?</p></div>
@@ -193,7 +219,7 @@
 </form>
 <script>
 const $ = id => document.getElementById(id);
-const log = $('log'), box = $('box'), panel = $('panel'), vpanel = $('vpanel'), gpanel = $('gpanel');
+const log = $('log'), box = $('box'), panel = $('panel'), vpanel = $('vpanel'), ipanel = $('ipanel'), gpanel = $('gpanel');
 let chatId = null, ctl = null;
 
 // Any 401 from the server means there is no valid session (never logged in, or the cookie expired): show the login form.
@@ -449,7 +475,7 @@ for (const ex of EXAMPLES) $('chips').append(el('button', { class: 'chip', type:
 $('check').onclick = () => runCheck($('repo').value);
 $('repo').onkeydown = e => { if (e.key === 'Enter') runCheck(e.target.value); };
 $('models').onclick = () => {
-  panel.hidden = true; vpanel.hidden = true; gpanel.hidden = true; mpanel.hidden = !mpanel.hidden;
+  panel.hidden = true; vpanel.hidden = true; ipanel.hidden = true; gpanel.hidden = true; mpanel.hidden = !mpanel.hidden;
   if (!mpanel.hidden) { refreshHw(); refreshModels(); renderInstalled(); refreshSd(); } else { clearTimeout(pollTimer); clearTimeout(sdTimer); }
 };
 
@@ -511,7 +537,7 @@ async function watchPending(id) {
   }
 }
 
-function newChat() { chatId = null; history.replaceState(null, '', location.pathname); log.innerHTML = ''; panel.hidden = true; mpanel.hidden = true; vpanel.hidden = true; gpanel.hidden = true; }
+function newChat() { chatId = null; history.replaceState(null, '', location.pathname); log.innerHTML = ''; panel.hidden = true; mpanel.hidden = true; vpanel.hidden = true; ipanel.hidden = true; gpanel.hidden = true; }
 
 const CHAT_ID = /^[0-9]{8}-[0-9]{6}-[0-9a-f]{4}$/; // the shape of the ids the agent makes
 function chatUrl(id) { if (!CHAT_ID.test(id)) throw new Error('not a chat id'); return '/api/chats/' + encodeURIComponent(id); }
@@ -570,7 +596,7 @@ async function loadChatPage(list, offset) {
   renderChatRows(list, page.chats, page.next_offset);
 }
 async function showChats() {
-  mpanel.hidden = true; vpanel.hidden = true; gpanel.hidden = true;
+  mpanel.hidden = true; vpanel.hidden = true; ipanel.hidden = true; gpanel.hidden = true;
   if (!panel.hidden) { panel.hidden = true; return; }
   panel.textContent = '';
   panel.append(el('div', { class: 'row' }, el('button', { class: 'plain', textContent: 'Generated media', onclick: () => showGeneratedMedia() })));
@@ -694,7 +720,7 @@ $('vreset').onclick = () => { try { localStorage.removeItem(vkey()); } catch (e)
 $('vmodel').onchange = () => { if (!vwatch) vload().catch(e => { $('vmsg').textContent = e.message; }); };
 $('vclose').onclick = () => { vpanel.hidden = true; clearTimeout(vsw); };
 $('vopen').onclick = async () => {  // the header button
-  panel.hidden = true; mpanel.hidden = true; gpanel.hidden = true; vpanel.hidden = false;
+  panel.hidden = true; mpanel.hidden = true; ipanel.hidden = true; gpanel.hidden = true; vpanel.hidden = false;
   clearTimeout(vsw);
   try {
     await vload();
@@ -703,8 +729,126 @@ $('vopen').onclick = async () => {  // the header button
   } catch (e) { $('vmsg').textContent = e.message; }
 };
 
+// ---------- image: the same, for the image models (agent/imagegen.py) ----------
+const IPHASE = { ...PHASE, decoding: 'Decoding the image', saving: 'Saving the image' };
+let isd = null, iform = [], iwatch = null, isw = null;  // models list, fields of the shown model, job timer, restart timer
+let itrackId = null, iannouncement = '';
+const ikey = () => 'buia.image.' + ($('imodel').value || 'server');
+const iactive = () => { const m = (isd?.models || []).find(m => m.id === $('imodel').value); return $('imodel').value ? !!m?.active : true; };
+const isave = () => { try { localStorage.setItem(ikey(), JSON.stringify(iread())); } catch (e) {} };
+function iread() {  // what the form holds, as strings: the server checks and converts
+  const v = { prompt: $('iprompt').value };
+  for (const f of iform) { const x = document.getElementById('if-' + f.key); if (x) v[f.key] = x.value; }
+  return v;
+}
+function ibusy(b) { $('igo').disabled = b || !iactive() || !isd?.servers.image.up; $('imodel').disabled = b; $('ireset').disabled = b; }
+async function iparams(fresh) {  // the form of the chosen model, filled with what was saved for it
+  $('imsg').textContent = '';
+  let saved = {};
+  try { if (!fresh) saved = JSON.parse(localStorage.getItem(ikey())) || {}; } catch (e) {}
+  const p = await api('GET', '/api/image/params?model=' + encodeURIComponent($('imodel').value));
+  iform = p.fields; if (fresh === false) $('iprompt').value = saved.prompt || '';
+  const box = $('iform'); box.textContent = '';
+  box.append(el('div', { class: 'muted wide', textContent: p.note }));
+  for (const f of iform) {
+    const val = saved[f.key] ?? (f.default ?? '');
+    let x;
+    if (f.type === 'text') x = el('textarea', { rows: 2, value: val, placeholder: f.placeholder });
+    else if (f.type === 'select') { x = el('select', {}, ...['', ...f.options].map(o => el('option', { value: o, textContent: o || f.placeholder }))); x.value = val; }
+    else x = el('input', { type: 'number', min: f.min, max: f.max, step: f.step, value: val, placeholder: f.placeholder });
+    x.id = 'if-' + f.key; x.className = 'vin'; x.onchange = isave;
+    box.append(el('label', { class: f.type === 'text' ? 'wide' : '' }, f.label + (f.default === null ? ' (optional)' : ''), x, el('small', { textContent: f.help })));
+  }
+  ibusy(false);
+}
+async function iload(rebuild = true) {  // models and servers, then the form (rebuild = false keeps what is typed in it)
+  clearTimeout(isw);
+  isd = await api('GET', '/api/sd/models');
+  const sel = $('imodel'), keep = sel.value, ready = isd.models.filter(m => m.kind === 'image' && m.ready);
+  sel.textContent = '';
+  for (const m of ready) sel.append(el('option', { value: m.id, textContent: m.name.split(' [')[0] + (m.active ? '  ✓ in use' : '') }));
+  if (!ready.some(m => m.active) && isd.servers.image.up) sel.append(el('option', { value: '', textContent: 'The image server as started (flags from .env)' }));
+  sel.value = ready.some(m => m.id === keep) || keep === '' && sel.querySelector('option[value=""]') ? keep : (ready.find(m => m.active) || ready[0] || { id: '' }).id;
+  const up = isd.servers.image;
+  $('iinfo').textContent = !sel.options.length ? 'No image model is downloaded yet: download one in Settings first.'
+    : !iactive() ? 'This model is not in use. Use restarts the image server with it (a few seconds, then it loads).'
+    : up.up ? 'Image server running ' + (up.model || '') : 'The image server is not running (or still loading the model).';
+  if (sel.options.length) { if (!iactive()) $('iinfo').append(' ', el('button', { class: 'plain', textContent: 'Use', onclick: iuse })); if (rebuild) await iparams(false); else ibusy(false); }
+  else { iform = []; $('iform').textContent = ''; ibusy(true); }
+  if (sel.options.length && !(iactive() && up.up) && !iwatch) isw = setTimeout(() => !ipanel.hidden && iload(false).catch(() => {}), 3000);  // wait for the restart
+}
+async function iuse() {
+  try { await api('POST', '/api/sd/use', { id: $('imodel').value }); } catch (e) { $('imsg').textContent = e.message; return; }
+  iload();
+}
+function ishow(j) {  // one answer of the job API on screen
+  $('irun').hidden = j.state !== 'running';
+  const bar = $('ibar');
+  if (j.percent == null) bar.removeAttribute('value'); else bar.value = j.percent;
+  const q = j.phase === 'queued' && j.queue ? ' (position ' + j.queue + ')' : '';
+  $('itxt').textContent = (j.cancelling ? 'Cancelling… ' : '') + (IPHASE[j.phase] || j.phase) + q + (j.steps ? ' ' + j.step + '/' + j.steps : '') + ' · ' + j.elapsed + ' s' + (j.percent != null ? ' · ' + j.percent + '%' : '');
+  const announcement = j.state === 'running' ? (j.cancelling ? 'Cancelling image.' : IPHASE[j.phase] || 'Image in progress.') : `Image ${j.state}.`;
+  if (announcement !== iannouncement) { $('iannounce').textContent = announcement; iannouncement = announcement; }
+  $('icancel').dataset.id = j.id; $('icancel').disabled = j.cancelling;
+  if (j.state === 'error') $('imsg').textContent = j.error;
+  if (j.state === 'cancelled') $('iout').replaceChildren(el('div', { class: 'muted', textContent: 'Cancelled after ' + j.elapsed + ' s.' }));
+  if (j.state === 'done') {
+    $('iout').textContent = '';
+    $('iout').append(el('img', { src: j.result.url, alt: j.prompt, className: 'media' }),
+                     el('div', { class: 'muted', textContent: j.saved + ' · seed ' + j.seed }));
+  }
+}
+function itrack(id) {
+  clearTimeout(iwatch); itrackId = id; ibusy(true);
+  let failures = 0;
+  const tick = async () => {
+    if (itrackId !== id) return;
+    try {
+      const j = await api('GET', '/api/image/jobs/' + id);
+      failures = 0;
+      ishow(j);
+      if (j.state === 'running') { iwatch = setTimeout(tick, 1000); return; }
+      iwatch = null; itrackId = null; ibusy(false);
+    } catch (e) {
+      $('imsg').textContent = e.status === 404 ? 'This image job is no longer available.'
+        : e.status && e.status < 500 ? 'Image status could not be refreshed: ' + e.message
+        : 'Could not refresh image status; retrying… ' + e.message;
+      if (e.status && e.status < 500) { iwatch = null; itrackId = null; ibusy(false); return; }
+      failures++;
+      iwatch = setTimeout(tick, Math.min(1000 * (2 ** Math.min(failures, 4)), 10000));
+    }
+  };
+  iwatch = setTimeout(tick, 0);
+}
+$('igo').onclick = async () => {
+  const invalid = [$('iprompt'), ...iform.map(f => document.getElementById('if-' + f.key))].find(x => x && !x.checkValidity());
+  if (invalid) { invalid.reportValidity(); invalid.focus(); return; }
+  $('imsg').textContent = ''; $('iout').textContent = ''; isave();
+  try { const j = await api('POST', '/api/image/jobs', { model: $('imodel').value, values: iread() }); ishow(j); itrack(j.id); $('irun').scrollIntoView({ block: 'nearest' }); }  // the form is long: show the bar
+  catch (e) { $('imsg').textContent = e.message; }
+};
+$('icancel').onclick = async () => {
+  $('icancel').disabled = true;
+  try { ishow(await api('POST', '/api/image/jobs/' + $('icancel').dataset.id + '/cancel')); }
+  catch (e) { $('imsg').textContent = e.message; $('icancel').disabled = false; }
+};
+$('iprompt').oninput = isave;
+$('ireset').onclick = () => { try { localStorage.removeItem(ikey()); } catch (e) {} iparams(true).catch(e => { $('imsg').textContent = e.message; }); };
+$('imodel').onchange = () => { if (!iwatch) iload().catch(e => { $('imsg').textContent = e.message; }); };
+$('iclose').onclick = () => { ipanel.hidden = true; clearTimeout(isw); };
+$('iopen').onclick = async () => {  // the header button
+  panel.hidden = true; mpanel.hidden = true; ipanel.hidden = true; gpanel.hidden = true; ipanel.hidden = false;
+  clearTimeout(isw);
+  try {
+    await iload();
+    const [last] = await api('GET', '/api/image/jobs');  // a job that is still running (or the last one) shows again after a reload
+    if (last && !iwatch && last.state !== 'error' && (last.state === 'running' || !$('iout').hasChildNodes())) { ishow(last); if (last.state === 'running') itrack(last.id); }
+  } catch (e) { $('imsg').textContent = e.message; }
+};
+
+
 async function showGeneratedMedia(offset = 0, reset = true) {
-  panel.hidden = true; mpanel.hidden = true; vpanel.hidden = true; gpanel.hidden = false;
+  panel.hidden = true; mpanel.hidden = true; vpanel.hidden = true; ipanel.hidden = true; gpanel.hidden = false;
   if (reset) gpanel.textContent = '';
   if (reset) gpanel.append(el('div', { class: 'row' }, el('button', { class: 'plain', textContent: 'Back to chats', onclick: showChats })), el('h3', { textContent: 'Generated media' }));
   try {

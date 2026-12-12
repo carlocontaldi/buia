@@ -63,6 +63,7 @@ Two PCs, always with thinking mode on:
 | Images | work | work |
 | Video, from the chat | every installed engine | Wan 2.2 only |
 | Video dashboard | every installed engine | Wan 2.1 and Wan 2.2; CogVideoX fails (see below) |
+| Image dashboard | works | works |
 
 CogVideoX gave the better videos on Windows. On the Ubuntu PC its jobs end with "killed: probably out of memory" (exit
 code -9, the process was killed), in the dashboard and in the chat, and Wan 2.1 worked from the dashboard only, not from
@@ -183,7 +184,9 @@ marked `fits`, click **Use**.
 
 - **Settings** shows this machine's GPU, RAM and disk, has the theme selector, downloads and selects chat models
   (Hugging Face repo, quant marked `fits` or not), then the image and video presets below them.
-- **Video dashboard** (header button, "Video" on a phone) makes videos from a form with a progress bar, see [Video
+- **Image dashboard** (header button, "Image" on a phone, "Img" on a small one) makes images from a form with a
+  progress bar, see [Image dashboard](#image-dashboard).
+- **Video dashboard** (header button, "Video" on a phone, "Vid" on a small one) makes videos from a form with a progress bar, see [Video
   dashboard](#video-dashboard).
 - **Think** lets the model reason before it answers (slower, uses more context). Off by default.
 - **Theme** (in Settings, beside This machine): Plain (default, follows your operating system's light or dark setting),
@@ -341,6 +344,15 @@ use shows a **Use** button; the video server restarts and the form waits for it)
 - **Cancel** under the bar ends the job and frees the chat. CogVideoX stops at once. stable-diffusion.cpp's server
   cannot interrupt a generating job, so the video server is restarted instead (`sd-run.sh`, a few seconds; the model
   loads again on the next job). A video that finishes at the same moment is kept.
+
+### Image dashboard
+
+The **Image dashboard** button in the header makes an image without the chat, like the Video dashboard (same one-job-at-a-time
+rule, **Use** for a model that is not running, **Cancel**, the grey hints, values remembered per model in your browser). The
+form: negative prompt, width, height (multiples of 16, 256 to `IMAGE_MAX_SIDE`), steps (up to `IMAGE_MAX_STEPS`), cfg scale,
+sampler and seed. Steps, cfg scale and sampler are optional: left empty they keep the flags the model was started with, which
+matters for distilled models such as Z-Image Turbo and FLUX.1 schnell. Progress is read from the image server's log
+(`active-image.log` on the `sdlogs` volume). The image is saved in `generated/`, not added to a chat. Text to image only.
 
 ### CogVideoX 2B (optional second video engine)
 
