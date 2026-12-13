@@ -55,7 +55,7 @@ PRESETS = [
      "args": "--diffusion-model /models/wan2.1_t2v_1.3B_fp16.safetensors --vae /models/wan_2.1_vae.safetensors "
              "--t5xxl /models/umt5-xxl-encoder-Q4_K_S.gguf --diffusion-fa --max-vram cuda0=5 --lora-model-dir /models/loras "
              "--backend clip=cpu,diffusion=CUDA0,vae=CUDA0 --params-backend te=cpu,diffusion=disk,vae=disk"},
-    {"id": "wan22-ti2v-5b", "kind": "video", "name": "Wan 2.2 TI2V 5B (Q4_K_M)",
+    {"id": "wan22-ti2v-5b", "kind": "video", "i2v": True, "name": "Wan 2.2 TI2V 5B (Q4_K_M)",
      "note": "Text-to-video, 5B model with its own 16x compressing VAE; trained for 720p at 24 fps. Shares the umt5-xxl text encoder (CPU) with Wan 2.1. "
              "Worked in the chat and in the Video dashboard on the Linux test PC (GTX 1650); speed and VRAM not measured yet.",
      "files": [("unsloth/Wan2.2-TI2V-5B-GGUF", "Wan2.2-TI2V-5B-Q4_K_M.gguf"),
@@ -515,6 +515,16 @@ def is_active(p: dict) -> bool:
     except OSError:
         return False
     return has_args(p) and not (p["kind"] == "video" and ENGINE_FILE.exists())  # an sd video preset is not in use while CogVideoX has the video jobs
+
+
+def video_start_support() -> bool | None:
+    """Whether the video model in use can start from a picture (the Video panel's and generate_video's source): True for Wan 2.2 TI2V, False for
+    CogVideoX and Wan 2.1 T2V, which would ignore the picture without a word, None when the server runs flags that are not one of the presets
+    (stable-diffusion.cpp then decides, and its other image-to-video models work)."""
+    if cog_active():
+        return False
+    p = next((p for p in PRESETS if p["kind"] == "video" and not p.get("engine") and is_active(p)), None)
+    return None if p is None else bool(p.get("i2v"))
 
 
 # ---------- Hugging Face ----------

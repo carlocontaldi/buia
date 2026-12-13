@@ -23,7 +23,7 @@ def body(**values):
 class FieldTests(unittest.TestCase):
     def test_the_form_and_its_limits(self):
         f = {x["key"]: x for x in imagegen.fields(CAPS)}
-        self.assertEqual(list(f), ["negative_prompt", "width", "height", "steps", "cfg_scale", "sampler", "seed"])
+        self.assertEqual(list(f), ["source", "frame", "strength", "negative_prompt", "width", "height", "steps", "cfg_scale", "sampler", "seed"])
         self.assertEqual((f["width"]["min"], f["width"]["max"], f["width"]["default"]), (256, 768, 512))
         self.assertEqual((f["steps"]["max"], f["steps"]["default"], f["cfg_scale"]["default"], f["sampler"]["default"]), (50, None, None, None))
 

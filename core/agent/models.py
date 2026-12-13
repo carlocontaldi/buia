@@ -198,6 +198,23 @@ async def resolve_model() -> str:
     raise RuntimeError("No model selected. Open Settings, download one and select it.")
 
 
+async def vision_support() -> bool | None:
+    """Whether the selected chat model reads pictures, as llama-server reports it (architecture.input_modalities of its model list, newer builds):
+    True or False, or None when it does not say. A model with no vision projector next to it reports text only."""
+    try:
+        wanted = (await resolve_model()).lower()
+        async with httpx.AsyncClient(base_url=LLAMA_URL, timeout=10) as c:
+            for path in ("/v1/models", "/models"):
+                data = (await c.get(path)).json().get("data", [])
+                item = next((m for m in data if str(m.get("id", "")).lower() == wanted), None)
+                mods = ((item or {}).get("architecture") or {}).get("input_modalities")
+                if isinstance(mods, list):
+                    return "image" in mods
+    except (RuntimeError, httpx.HTTPError, ValueError, AttributeError):
+        return None  # llama-server is not up, or there is no model yet
+    return None
+
+
 async def unload_all(timeout: float = 60) -> list[str]:
     """Unload every model that holds VRAM (loaded or loading) and wait until the router reports none left.
     Call before another engine (image/video generation) uses the GPU. The router reloads a model on demand."""
@@ -368,6 +385,19 @@ def group_quants(files: list[dict]) -> list[dict]:
     return sorted(groups.values(), key=lambda g: g["size"])
 
 
+NO_VISION = bool(os.getenv("NO_VISION"))  # the same switch as llama-server's --no-mmproj in docker-compose.yml: no projector file is downloaded or loaded
+
+
+def vision_projector(files: list[dict]) -> dict | None:
+    """The vision projector (mmproj) file llama-server fetches next to a model of this repo, as {"path", "size"}, or None: it makes the model read pictures
+    and takes GPU memory of its own. Several precisions are usually listed and which one llama.cpp takes is not known from here, so a 16-bit one is assumed
+    (the common default), else the largest."""
+    found = [f for f in files if re.search(r"mmproj", f["path"], re.I) and f["path"].lower().endswith(".gguf")]
+    if NO_VISION or not found:
+        return None
+    return next((f for f in found if re.search(r"(?<![A-Za-z0-9])(?:F16|BF16)(?![A-Za-z0-9])", f["path"], re.I)), max(found, key=lambda f: f["size"]))
+
+
 async def gguf_header(repo: str, path: str) -> dict:
     """Architecture info from the first bytes of a GGUF file (Range request; never downloads the whole file)."""
     url = f"{HF}/{repo}/resolve/main/{quote(path)}"
@@ -503,10 +533,11 @@ async def check_repo(repo: str) -> dict:
     else:
         arch_err = None
     hw = await machine()
+    proj = vision_projector(files)
     out = []
     for q in quants:
-        a = assess(q["size"], arch, hw)
-        a.update(tag=q["tag"], id=f"{repo}:{q['tag']}", size_mb=round(q["size"] / MB), shards=len(q["files"]),
+        a = assess(q["size"], arch, hw, extra_mb=proj["size"] / MB if proj else 0.0)
+        a.update(tag=q["tag"], id=f"{repo}:{q['tag']}", size_mb=round(q["size"] / MB), shards=len(q["files"]), vision_mb=round(proj["size"] / MB) if proj else 0,
                  disk_ok=hw["disk_free_mb"] >= q["size"] / MB + 1024)
         out.append(a)
     return {"repo": repo, "ctx": CTX_SIZE, "kv_type": KV_TYPE, "arch": arch, "arch_error": arch_err, "hardware": hw, "quants": out}

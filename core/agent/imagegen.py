@@ -8,7 +8,7 @@ sends nothing and the model keeps the flags it was started with. The limits (lar
 """
 import secrets
 
-from videogen import MAX_NEGATIVE, MAX_SEED, SAMPLERS, BadValue, _blank, _num, number
+from videogen import MAX_NEGATIVE, MAX_SEED, SAMPLERS, BadValue, _blank, _num, number, source_fields, source_request as _source
 
 LOG_NAME = "active-image.log"
 
@@ -17,7 +17,9 @@ def fields(caps: dict, hints: dict | None = None) -> list[dict]:
     """The parameters of the image form, in order. hints: what the model's own flags set (steps, cfg_scale, sampler)."""
     hints = hints or {}
     side, steps = caps["side"], caps["steps"]
-    return [{"key": "negative_prompt", "label": "Negative prompt", "type": "text", "default": "", "placeholder": "",
+    return [*source_fields(False),
+            number("strength", "Strength", float, 0.05, 1, 0.05, None, "With a base: 1 ignores it, a low value keeps most of it.", "0.75"),
+            {"key": "negative_prompt", "label": "Negative prompt", "type": "text", "default": "", "placeholder": "",
              "help": "What to keep out of the image."},
             number("width", "Width", int, 256, side, 16, 512, f"Multiple of 16, from 256 to {side}."),
             number("height", "Height", int, 256, side, 16, 512, f"Multiple of 16, from 256 to {side}."),
@@ -63,3 +65,12 @@ def build_body(values: dict, caps: dict) -> dict:
     if sample:
         body["sample_params"] = sample
     return body
+
+
+def source_request(values: dict, caps: dict) -> dict | None:
+    """{"name", "frame", "strength"} when the form names a base picture, else None. Raises BadValue with a message for the user."""
+    src = _source(values)
+    if src is None:
+        return None
+    strength = _num(values, {f["key"]: f for f in fields(caps)}["strength"], float)
+    return {"name": src["name"], "frame": src["frame"], "strength": 0.75 if strength is None else strength}

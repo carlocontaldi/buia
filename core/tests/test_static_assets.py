@@ -116,5 +116,16 @@ class StaticAssets(unittest.TestCase):
         for ident in ("ipanel", "iprompt", "iform", "igo", "ibar", "icancel", "iout"):  # the Image panel is a copy of the Video panel: ids must not collide
             self.assertEqual(len(re.findall(rf'\bid="{ident}"', html)), 1, ident)
 
+    def test_the_composer_attaches_files_and_the_panels_pick_a_source(self):
+        html = (AGENT_DIR / "static" / "index.html").read_text(encoding="utf-8")
+        for ident in ("attach", "afile", "atts"):  # looked up by id: a second one would silently win or lose
+            self.assertEqual(len(re.findall(rf'\bid="{ident}"', html)), 1, ident)
+        self.assertTrue(html.index('id="atts"') < html.index('<form id="f">') < html.index('id="attach"') < html.index('id="box"'))
+        self.assertIn("attachments: sent.map(a => a.name)", html)  # what ask() sends
+        self.assertGreaterEqual(html.count("f.type === 'source'"), 4, "both dashboards build the picker and size its label")
+        for fn in ("sourceExtras(x, val, 'v')", "sourceExtras(x, val, 'i')", "useAsSource('v', j.result.url)", "useAsSource('i', j.result.url)"):
+            self.assertIn(fn, html)
+
+
 if __name__ == "__main__":
     unittest.main()
