@@ -991,5 +991,46 @@ class DeleteTests(HubCase):
         self.assertEqual(json.loads((self.root / "custom.json").read_text()), [])
 
 
+class CogI2VPresetTests(HubCase):
+    """CogVideoX-5b-I2V: a second preset of the cogvideo engine that starts every video from a picture."""
+
+    def have(self, p):
+        for f in p["files"]:
+            self.sd.dest(f).parent.mkdir(parents=True, exist_ok=True)
+            self.sd.dest(f).write_text("x")
+
+    def test_the_files_are_one_diffusers_folder_of_their_own(self):
+        p = self.sd.preset("cogvideox-5b-i2v")
+        self.assertEqual((p["engine"], p["kind"], p["i2v"], p["needs_picture"]), ("cogvideo", "video", True, True))
+        self.assertTrue(all(f[0] == "zai-org/CogVideoX-5b-I2V" and f[2] == "CogVideoX-5b-I2V/" + f[1] for f in p["files"]))
+        names = {f[1] for f in p["files"]}
+        self.assertLessEqual({"model_index.json", "transformer/diffusion_pytorch_model.safetensors.index.json", "vae/diffusion_pytorch_model.safetensors",
+                              *(f"transformer/diffusion_pytorch_model-0000{i}-of-00003.safetensors" for i in (1, 2, 3))}, names)
+        two = self.sd.preset("cogvideox-2b")
+        self.assertFalse({self.sd.dest(f) for f in p["files"]} & {self.sd.dest(f) for f in two["files"]})  # no shared file: each can be deleted alone
+        self.assertFalse(two.get("i2v") or two.get("needs_picture"))
+
+    def test_it_is_the_engine_only_with_all_of_its_files(self):
+        p = self.sd.preset("cogvideox-5b-i2v")
+        self.sd.ENGINE_FILE.write_text("cogvideox-5b-i2v\n")
+        self.assertIsNone(self.sd.cog_preset())
+        self.assertEqual((self.sd.cog_active(), self.sd.video_needs_picture()), (False, False))
+        self.have(p)
+        self.assertEqual(self.sd.cog_preset()["id"], "cogvideox-5b-i2v")
+        self.assertEqual((self.sd.cog_active(), self.sd.video_start_support(), self.sd.video_needs_picture()), (True, True, True))
+
+    def test_the_text_to_video_model_cannot_start_from_a_picture_and_needs_none(self):
+        self.have(self.sd.preset("cogvideox-2b"))
+        self.sd.ENGINE_FILE.write_text("cogvideox-2b\n")
+        self.assertEqual((self.sd.cog_active(), self.sd.video_start_support(), self.sd.video_needs_picture()), (True, False, False))
+
+    def test_the_fit_counts_the_three_transformer_shards_and_the_vae_but_not_the_text_encoder(self):
+        p = self.sd.preset("cogvideox-5b-i2v")
+        sizes = [{"transformer/diffusion_pytorch_model-00001-of-00003.safetensors": 4990, "transformer/diffusion_pytorch_model-00002-of-00003.safetensors": 4990,
+                  "transformer/diffusion_pytorch_model-00003-of-00003.safetensors": 1270, "vae/diffusion_pytorch_model.safetensors": 862,
+                  "text_encoder/model-00001-of-00002.safetensors": 4990}.get(f[1], 1) * self.sd.MB for f in p["files"]]
+        self.assertAlmostEqual(self.sd.weights_mb(p, sizes, self.sd.TEMPLATES["cogvideox-5b-i2v"]), 4990 + 4990 + 1270 + 862, delta=1)
+
+
 if __name__ == "__main__":
     unittest.main()

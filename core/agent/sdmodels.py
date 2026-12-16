@@ -5,8 +5,9 @@ flags. So this is a short list of presets, not "any repo": each one is a set of 
 .env.example documents, measured on the RTX 5050 laptop). "Use" writes the flags to sdmodels/active-<kind>.args; sd-run.sh inside the
 sd containers sees the file change and restarts sd-server with them. Nothing here touches Docker or .env.
 
-One preset is not an sd.cpp model: CogVideoX-2b (stable-diffusion.cpp does not support it) runs in the cogvideo service (cogvideo/), which
-loads a Diffusers model folder per job. Its preset has "engine": "cogvideo" and no flags. "Use" writes sdmodels/active-video.engine instead,
+Two presets are not sd.cpp models: CogVideoX-2b (text to video) and CogVideoX-5b-I2V (picture to video, "i2v": True, "needs_picture": True)
+(stable-diffusion.cpp supports neither) run in the cogvideo service (cogvideo/), which loads a Diffusers model folder per job. Their presets
+have "engine": "cogvideo" and no flags. "Use" writes sdmodels/active-video.engine instead,
 which makes the agent send video jobs to the cogvideo service; "Use" on any other video preset removes that file again.
 """
 import asyncio
@@ -76,6 +77,20 @@ PRESETS = [
          "tokenizer/added_tokens.json", "tokenizer/special_tokens_map.json", "tokenizer/spiece.model", "tokenizer/tokenizer_config.json",
          "transformer/config.json", "transformer/diffusion_pytorch_model.safetensors",
          "vae/config.json", "vae/diffusion_pytorch_model.safetensors")]},
+    {"id": "cogvideox-5b-i2v", "kind": "video", "engine": "cogvideo", "i2v": True, "needs_picture": True, "name": "CogVideoX 5B I2V (Diffusers, bf16)",
+     "note": "Picture-to-video: every video starts from a picture (a clip is continued from its last frame), so a request with no source is refused. "
+             "Always 720x480 and 6 s (49 frames at 8 fps), English prompts. Runs in the separate cogvideo service (install with -CogVideo). About 21.6 GB to download. "
+             "The 9.5 GB text encoder runs on the CPU and the 11.3 GB transformer is moved to the GPU layer by layer, so it needs roughly 14 GB of free RAM (an estimate) and is slow. "
+             "Not tested yet on a real GPU: speed and peak memory are not measured.",
+     "files": [("zai-org/CogVideoX-5b-I2V", path, "CogVideoX-5b-I2V/" + path) for path in (
+         "model_index.json", "scheduler/scheduler_config.json",
+         "text_encoder/config.json", "text_encoder/model.safetensors.index.json",
+         "text_encoder/model-00001-of-00002.safetensors", "text_encoder/model-00002-of-00002.safetensors",
+         "tokenizer/added_tokens.json", "tokenizer/special_tokens_map.json", "tokenizer/spiece.model", "tokenizer/tokenizer_config.json",
+         "transformer/config.json", "transformer/diffusion_pytorch_model.safetensors.index.json",
+         "transformer/diffusion_pytorch_model-00001-of-00003.safetensors", "transformer/diffusion_pytorch_model-00002-of-00003.safetensors",
+         "transformer/diffusion_pytorch_model-00003-of-00003.safetensors",
+         "vae/config.json", "vae/diffusion_pytorch_model.safetensors")]},
 ]
 
 # Template-only families (no download of their own): the companion files and flags that every model of the family needs, copied by
@@ -131,13 +146,18 @@ def active_file(p: dict) -> Path:
 ENGINE_FILE = SD_DIR / "active-video.engine"  # id of the engine preset (CogVideoX) when it is the video model; absent = the sd video server
 
 
-def cog_active() -> bool:
-    """True when video jobs go to the cogvideo service: CogVideoX was chosen with Use and its files are still all there."""
+def cog_preset() -> dict | None:
+    """The CogVideoX preset video jobs go to: chosen with Use and its files are still all there. None when the video jobs go to sd-server."""
     try:
         p = preset(ENGINE_FILE.read_text(encoding="utf-8").strip())
     except (OSError, HTTPException):
-        return False
-    return p.get("engine") == "cogvideo" and all(dest(f).exists() for f in p["files"])
+        return None
+    return p if p.get("engine") == "cogvideo" and all(dest(f).exists() for f in p["files"]) else None
+
+
+def cog_active() -> bool:
+    """True when video jobs go to the cogvideo service."""
+    return cog_preset() is not None
 
 
 def put(path: Path, text: str) -> None:
@@ -169,6 +189,7 @@ TEMPLATES = {
     "wan21-t2v-1.3b": {"model": 0, "pattern": r"wan2\.1[_-]?t2v[_-]?1\.3b.*\.(gguf|safetensors)$", "resident_mb": 2560, "basis": "measured", "ref": "512x512, 33 frames"},
     "wan22-ti2v-5b":  {"model": 0, "pattern": r"wan2\.2[_-]?ti2v[_-]?5b.*\.(gguf|safetensors)$", "resident_mb": 4096, "basis": "estimate", "ref": "720p, 24 fps"},
     "cogvideox-2b":   {"model": None, "pattern": r"^model_index\.json$", "resident_mb": 1024, "basis": "estimate", "ref": "720x480, 49 frames"},
+    "cogvideox-5b-i2v": {"model": None, "pattern": r"^model_index\.json$", "resident_mb": 1024, "basis": "estimate", "ref": "720x480, 49 frames"},
     "flux1-schnell":  {"model": 0, "pattern": r"flux[-_.]?1[-_.]?schnell.*\.gguf$", "resident_mb": 4096, "basis": "estimate", "ref": "768x768, 4 steps"},
     "sdxl":           {"model": 0, "detect": True, "resident_mb": 2048, "basis": "estimate", "ref": "768x768"},
     "sd15":           {"model": 0, "detect": True, "resident_mb": 1024, "basis": "estimate", "ref": "512x512"},
@@ -518,13 +539,18 @@ def is_active(p: dict) -> bool:
 
 
 def video_start_support() -> bool | None:
-    """Whether the video model in use can start from a picture (the Video panel's and generate_video's source): True for Wan 2.2 TI2V, False for
-    CogVideoX and Wan 2.1 T2V, which would ignore the picture without a word, None when the server runs flags that are not one of the presets
-    (stable-diffusion.cpp then decides, and its other image-to-video models work)."""
-    if cog_active():
-        return False
+    """Whether the video model in use can start from a picture (the Video panel's and generate_video's source): True for Wan 2.2 TI2V and
+    CogVideoX I2V, False for CogVideoX 2B and Wan 2.1 T2V, which would ignore the picture without a word, None when the server runs flags that
+    are not one of the presets (stable-diffusion.cpp then decides, and its other image-to-video models work)."""
+    if (c := cog_preset()) is not None:
+        return bool(c.get("i2v"))
     p = next((p for p in PRESETS if p["kind"] == "video" and not p.get("engine") and is_active(p)), None)
     return None if p is None else bool(p.get("i2v"))
+
+
+def video_needs_picture() -> bool:
+    """True when the video model in use cannot make a video without a picture (CogVideoX I2V): a request with no source must be refused."""
+    return bool((cog_preset() or {}).get("needs_picture"))
 
 
 # ---------- Hugging Face ----------

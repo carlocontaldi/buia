@@ -2,14 +2,18 @@
 
 Run from core:  python -m unittest discover -s tests
 """
+import base64
 import importlib.util
 import json
 import socket
+import struct
+import sys
 import tempfile
 import threading
 import time
 import types
 import unittest
+import zlib
 from http.client import HTTPConnection
 from http.server import ThreadingHTTPServer
 from pathlib import Path
@@ -21,6 +25,18 @@ SPEC.loader.exec_module(server)
 GSPEC = importlib.util.spec_from_file_location("cogvideo_generate", Path(__file__).resolve().parents[1] / "cogvideo" / "generate.py")
 generate = importlib.util.module_from_spec(GSPEC)
 GSPEC.loader.exec_module(generate)  # imports only the standard library at the top: torch and diffusers load inside the job
+
+
+def png(width=720, height=480):
+    """A real png of this size, built with the standard library."""
+    def chunk(kind, data):
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+    rows = b"".join(b"\x00" + b"\x10\x20\x30" * width for _ in range(height))
+    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b"")
+
+
+def b64(raw):
+    return base64.b64encode(raw).decode("ascii")
 
 
 class FakeGenerate:
@@ -153,6 +169,102 @@ class ReportTests(unittest.TestCase):
                     self.assertEqual(generate.read_job(str(job_path)), job)
             finally:
                 alias.unlink(missing_ok=True)
+
+
+class PictureTests(unittest.TestCase):
+    """init_image: a start picture sends the job to the picture-to-video model."""
+
+    def test_a_720x480_png_is_taken_into_the_job_and_none_means_text_to_video(self):
+        job, why = server.check({"prompt": "x", "init_image": b64(png())})
+        self.assertEqual((why, job["image"]), ("", b64(png())))
+        self.assertNotIn("image", server.check({"prompt": "x"})[0])
+        self.assertNotIn("image", server.check({"prompt": "x", "init_image": None})[0])
+
+    def test_everything_else_is_refused_with_a_reason(self):
+        jpg_like = b"\xff\xd8\xff\xe0" + b"\0" * 40
+        for image, word in ((b64(png(360, 240)), "720x480"), (b64(jpg_like), "png"), (b64(png())[:-3] + "!!!", "base64"),
+                            (b64(png()[:20]), "png"), (b64(b"\0" * (server.MAX_IMAGE + 1)), "at most"), (5, "base64 png"), ("", "png")):
+            with self.subTest(image=str(image)[:20]):
+                job, why = server.check({"prompt": "x", "init_image": image})
+                self.assertIsNone(job)
+                self.assertIn(word, why)
+
+    def test_a_png_is_checked_by_its_header_not_by_its_size_alone(self):
+        wrong_magic = b64(b"\x89PNX\r\n\x1a\n" + png()[8:])
+        wrong_chunk = b64(png()[:12] + b"IDAT" + png()[16:])
+        for image in (wrong_magic, wrong_chunk):
+            self.assertIn("png", server.check({"prompt": "x", "init_image": image})[1])
+
+    def test_the_picture_reaches_generate_py_in_the_job_file(self):
+        fake = FakeGenerate()
+        with tempfile.TemporaryDirectory() as d, patch.object(server.tempfile, "gettempdir", return_value=d), patch.object(server, "JOBS", {}), \
+                patch.object(server, "JOB_FILES", {}), patch.object(server, "PROCS", {}), patch.object(server.subprocess, "Popen", fake):
+            httpd = ThreadingHTTPServer(("127.0.0.1", 0), server.Handler)  # test server binds loopback only; DevSkim: ignore DS162092
+            threading.Thread(target=httpd.serve_forever, daemon=True).start()
+            self.addCleanup(httpd.server_close)
+            self.addCleanup(httpd.shutdown)
+            for body, status in (({"prompt": "x", "init_image": b64(png())}, 202), ({"prompt": "x", "init_image": b64(png(8, 8))}, 400)):
+                c = HTTPConnection("127.0.0.1", httpd.server_port, timeout=10)  # test client connects to loopback only; DevSkim: ignore DS162092
+                c.request("POST", "/sdcpp/v1/vid_gen", json.dumps(body), {"Content-Type": "application/json"})
+                r = c.getresponse()
+                self.assertEqual(r.status, status, r.read())
+                if status == 202:
+                    for _ in range(100):
+                        if fake.job:
+                            break
+                        time.sleep(0.05)
+                    time.sleep(0.2)  # let the job end before the temp folder goes
+        self.assertEqual(fake.job["image"], b64(png()))
+
+
+class GenerateTests(unittest.TestCase):
+    """generate.py without torch or diffusers: which model a job uses and what it is given."""
+
+    def run_job(self, job, have=("CogVideoX-2b", "CogVideoX-5b-I2V")):
+        calls = {}
+        with tempfile.TemporaryDirectory() as d:
+            models = Path(d) / "models"
+            for name in have:
+                (models / name).mkdir(parents=True)
+                (models / name / "model_index.json").write_text("{}", encoding="utf-8")
+            out = Path(d) / ("a" * 32 + ".webm")
+            fake_torch = types.SimpleNamespace(cuda=types.SimpleNamespace(is_available=lambda: False))
+            with patch.object(generate.tempfile, "gettempdir", return_value=d), patch.dict(sys.modules, {"torch": fake_torch}), \
+                    patch.object(generate, "MODEL", models / "CogVideoX-2b"), patch.object(generate, "I2V_MODEL", models / "CogVideoX-5b-I2V"), \
+                    patch.object(generate, "embed", lambda *a: calls.__setitem__("embed", a) or ("pos", "neg")), \
+                    patch.object(generate, "render", lambda *a: calls.__setitem__("render", a) or "frames"), \
+                    patch.object(generate, "write_webm", lambda frames, path: calls.__setitem__("write", (frames, path))):
+                generate.run({"prompt": "waves", "steps": 3, "seed": 1, "out": str(out)} | job, device="cpu")
+        return calls
+
+    def test_no_picture_is_text_to_video(self):
+        calls = self.run_job({})
+        self.assertEqual(calls["embed"], ("waves", "", False))
+        self.assertIsNone(calls["render"][-1])
+
+    def test_a_picture_is_picture_to_video_and_the_model_gets_it_as_rgb(self):
+        calls = self.run_job({"image": b64(png())})
+        self.assertEqual(calls["embed"], ("waves", "", True))
+        image = calls["render"][-1]
+        self.assertEqual((image.size, image.mode), ((720, 480), "RGB"))
+
+    def test_a_missing_model_folder_says_what_to_download(self):
+        with self.assertRaisesRegex(FileNotFoundError, "CogVideoX-5b-I2V is not downloaded"):
+            self.run_job({"image": b64(png())}, have=("CogVideoX-2b",))
+        with self.assertRaisesRegex(FileNotFoundError, "CogVideoX-2b is not downloaded"):
+            self.run_job({}, have=("CogVideoX-5b-I2V",))
+
+    def test_a_bad_picture_fails_before_any_model_is_loaded(self):
+        for image in (b64(png(8, 8)), b64(b"not a png"), "%%%"):
+            with self.subTest(image=image[:12]), self.assertRaises(ValueError):
+                self.run_job({"image": image})
+
+    def test_each_model_has_its_own_pipeline_and_dtype(self):
+        fake_torch = types.SimpleNamespace(float16="f16", bfloat16="bf16")
+        fake_diffusers = types.SimpleNamespace(CogVideoXPipeline="T2V", CogVideoXImageToVideoPipeline="I2V")
+        with patch.dict(sys.modules, {"torch": fake_torch, "diffusers": fake_diffusers}):
+            self.assertEqual(generate.pipeline(False), ("T2V", generate.MODEL, "f16"))
+            self.assertEqual(generate.pipeline(True), ("I2V", generate.I2V_MODEL, "bf16"))
 
 
 class ApiTests(unittest.TestCase):

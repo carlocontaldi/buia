@@ -346,19 +346,129 @@ class VideoSourceTests(Base):
 
     def test_which_model_can_start_from_a_picture(self):
         s = agent.sdmodels
-        with patch.object(s, "cog_active", lambda: True):
-            self.assertIs(s.video_start_support(), False)
+        for pid, want in (("cogvideox-2b", False), ("cogvideox-5b-i2v", True)):
+            with patch.object(s, "cog_preset", lambda pid=pid: s.preset(pid)):
+                self.assertIs(s.video_start_support(), want, pid)
         for pid, want in (("wan22-ti2v-5b", True), ("wan21-t2v-1.3b", False)):
             p = s.preset(pid)
-            with patch.object(s, "cog_active", lambda: False), patch.object(s, "is_active", lambda q, p=p: q is p):
+            with patch.object(s, "cog_preset", lambda: None), patch.object(s, "is_active", lambda q, p=p: q is p):
                 self.assertIs(s.video_start_support(), want, pid)
-        with patch.object(s, "cog_active", lambda: False), patch.object(s, "is_active", lambda q: False):
+        with patch.object(s, "cog_preset", lambda: None), patch.object(s, "is_active", lambda q: False):
             self.assertIsNone(s.video_start_support())  # flags BUIA does not know: sd.cpp decides
 
     def test_cogvideo_has_no_source_field_and_ignores_one(self):
         with patch.object(agent, "video_engine", lambda: "cogvideo"):
             keys = [f["key"] for f in self.client.get("/api/video/params").json()["fields"]]
         self.assertNotIn("source", keys)
+
+
+class CogVideoI2VTests(Base):
+    """CogVideoX 5B I2V as the video model: every video starts from a picture, and the cogvideo service gets it as init_image."""
+
+    def setUp(self):
+        super().setUp()
+        self.cog_url = agent.sdmodels.COG_URL
+        agent.sdmodels.COG_URL = self.url
+        self.addCleanup(setattr, agent.sdmodels, "COG_URL", self.cog_url)
+        self.use("cogvideox-5b-i2v")
+
+    def use(self, pid):
+        patcher = patch.object(agent.sdmodels, "cog_preset", lambda: agent.sdmodels.preset(pid))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        return patcher
+
+    def finish(self, jid):
+        for _ in range(400):
+            j = self.client.get(f"/api/video/jobs/{jid}").json()
+            if j["state"] != "running":
+                return j
+            threading.Event().wait(0.02)
+        raise AssertionError("the job did not finish")
+
+    def start(self, **values):
+        return self.client.post("/api/video/jobs", json={"model": "", "values": {"prompt": "waves", "steps": "10"} | values})
+
+    def test_the_form_asks_for_the_start_picture_first_and_the_note_says_why(self):
+        r = self.client.get("/api/video/params").json()
+        self.assertEqual(r["engine"], "cogvideo")
+        self.assertEqual([f["key"] for f in r["fields"]], ["source", "frame", "join", "negative_prompt", "steps", "guidance", "seed"])
+        self.assertIn("starts from a picture", r["note"])
+        by_model = self.client.get("/api/video/params", params={"model": "cogvideox-5b-i2v"}).json()
+        self.assertEqual(by_model["fields"], r["fields"])
+
+    def test_the_text_model_keeps_its_own_form(self):
+        r = self.client.get("/api/video/params", params={"model": "cogvideox-2b"}).json()
+        self.assertEqual([f["key"] for f in r["fields"]], ["negative_prompt", "steps", "guidance", "seed"])
+        self.assertNotIn("picture", r["note"])
+
+    def test_a_picture_is_sent_as_a_720x480_png_with_the_one_format_the_model_makes(self):
+        e = self.upload(picture("png"))
+        r = self.start(source=e["name"])
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertEqual(self.finish(r.json()["id"])["state"], "done")
+        body = Fake.posted[0]
+        ext, info = mediain.describe(base64.b64decode(body["init_image"]))
+        self.assertEqual((ext, info["width"], info["height"]), ("png", 720, 480))
+        self.assertEqual((body["width"], body["height"], body["video_frames"]), (720, 480, 49))
+        self.assertEqual(body["sample_params"]["sample_steps"], 10)
+
+    def test_a_video_is_continued_from_its_last_frame_and_joined(self):
+        old = self.upload(grey_clip([0, 100, 200, 250]), "old.webm")
+        joined = []
+        with patch.object(mediain, "join_videos", lambda a, ae, b, be: joined.append((ae, be)) or b"JOINED"):
+            j = self.finish(self.start(source=old["name"]).json()["id"])
+        self.assertLess(abs(grey_of(base64.b64decode(Fake.posted[0]["init_image"])) - 250), 12)
+        self.assertEqual((j["state"], joined), ("done", [("webm", "webm")]))
+        self.assertEqual(self.client.get(j["result"]["url"]).content, b"JOINED")
+
+    def test_the_tool_continues_a_video_and_joins_unless_asked_for_the_first_frame(self):
+        old = self.upload(grey_clip([0, 100, 200, 250]), "old.webm")
+        joined = []
+        with patch.object(mediain, "join_videos", lambda a, ae, b, be: joined.append(ae) or b"JOINED"):
+            out, media = agent.generate_video("waves", source=old["name"], steps=10)
+            self.assertEqual((out.split()[0], joined), ("saved", ["webm"]), out)
+            self.assertLess(abs(grey_of(base64.b64decode(Fake.posted[0]["init_image"])) - 250), 12)
+            agent.generate_video("waves", source=old["name"], steps=10, frame="first", join=True)
+        self.assertEqual(len(joined), 1)  # a clip started from its first frame is not joined to the clip
+
+    def test_no_picture_is_refused_before_the_gpu_is_taken(self):
+        r = self.start()
+        self.assertEqual(r.status_code, 400)
+        self.assertIn("starts every video from a picture", r.json()["detail"])
+        out = agent.generate_video("waves")
+        self.assertTrue(out.startswith("error: ") and "starts every video from a picture" in out, out)
+        self.assertEqual(Fake.posted, [])
+        self.assertIsNone(agent.GPU_OWNER)
+
+    def test_the_tool_sends_the_picture_too(self):
+        e = self.upload(picture("png"))
+        out, media = agent.generate_video("waves", source=e["name"], steps=10)
+        self.assertEqual(out.split(",")[0].split()[0], "saved", out)
+        ext, info = mediain.describe(base64.b64decode(Fake.posted[0]["init_image"]))
+        self.assertEqual((ext, info["width"], info["height"]), ("png", 720, 480))
+        self.assertEqual((Fake.posted[0]["width"], Fake.posted[0]["height"]), (720, 480))
+
+    def test_a_bad_source_is_refused_without_holding_the_gpu(self):
+        for source in ("20261212-101010-gone-0123456789abcdef.png", "not a name"):
+            self.assertEqual(self.start(source=source).status_code, 400, source)
+        self.assertIn("does not exist", agent.generate_video("waves", source="20261212-101010-gone-0123456789abcdef.png"))
+        self.assertEqual(Fake.posted, [])
+        self.assertIsNone(agent.GPU_OWNER)
+
+    def test_the_text_model_refuses_a_picture_in_the_tool_and_ignores_it_in_the_form(self):
+        e = self.upload(picture("png"))
+        self.use("cogvideox-2b")
+        self.assertIn("text only", agent.generate_video("waves", source=e["name"]))
+        self.assertEqual(Fake.posted, [])
+        r = self.start(source=e["name"])  # the 2b form has no source field: what the client sent is not read
+        self.assertEqual(self.finish(r.json()["id"])["state"], "done")
+        self.assertNotIn("init_image", Fake.posted[0])
+
+    def test_the_text_model_and_the_wan_models_are_not_asked_for_a_picture(self):
+        self.use("cogvideox-2b")
+        self.assertEqual(self.finish(self.start().json()["id"])["state"], "done")
+        self.assertNotIn("init_image", Fake.posted[0])
 
 
 if __name__ == "__main__":

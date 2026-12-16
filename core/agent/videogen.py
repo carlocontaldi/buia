@@ -34,8 +34,8 @@ def number(key, label, kind, lo, hi, step, default, help, hint=None):
 def source_fields(video: bool) -> list[dict]:
     """The inputs of a job that starts from a picture or a clip (mediain.py). The form shows `source` as a picker of attached and generated files."""
     out = [{"key": "source", "label": "Start from" if video else "Base", "type": "source", "default": None, "placeholder": "",
-            "help": ("A picture is where the video starts; a video is continued from its last frame. Needs a model that takes a picture, such as Wan 2.2 TI2V. "
-                     "The picture is scaled to fill the size below and the overflow is cut off.") if video else
+            "help": ("A picture is where the video starts; a video is continued from its last frame. Needs a model that takes a picture, such as Wan 2.2 TI2V or CogVideoX I2V. "
+                     "The picture is scaled to fill the video's size and the overflow is cut off.") if video else
             "A picture, or a frame of a video, to change instead of starting from noise. It is scaled to fill the size below and the overflow is cut off."},
            {"key": "frame", "label": "Frame of a video", "type": "select", "options": ["last", "first"], "default": None, "placeholder": "last",
             "help": "Which frame a video source gives. Empty means the last one."}]
@@ -62,15 +62,16 @@ def source_request(values: dict) -> dict | None:
     return {"name": name, "frame": frame, "join": join == "yes" and frame == "last"}
 
 
-def fields(engine: str, caps: dict, hints: dict | None = None) -> list[dict]:
-    """The parameters of one engine, in the order of the form. hints: what the model's own flags set (cfg_scale, sampler, flow_shift)."""
+def fields(engine: str, caps: dict, hints: dict | None = None, start: bool = False) -> list[dict]:
+    """The parameters of one engine, in the order of the form. hints: what the model's own flags set (cfg_scale, sampler, flow_shift).
+    start: the cogvideo model starts from a picture (CogVideoX I2V), so the form has the source fields; the sd form always has them."""
     hints = hints or {}
     negative = {"key": "negative_prompt", "label": "Negative prompt", "type": "text", "default": "", "placeholder": "",
                 "help": "What to keep out of the video."}
     seed = number("seed", "Seed", int, -1, MAX_SEED, 1, -1, "-1 picks a random one. The same seed and settings make the same video.")
     if engine == "cogvideo":
         lo, hi = caps["cog_steps"]
-        return [negative,
+        return [*(source_fields(True) if start else []), negative,
                 number("steps", "Steps", int, lo, hi, 1, caps["cog_default_steps"], "More steps take longer and usually look cleaner (the model card uses 50)."),
                 number("guidance", "Guidance scale", float, 1, 20, 0.5, 6.0, "How closely the video follows the prompt (the model card uses 6)."),
                 seed]

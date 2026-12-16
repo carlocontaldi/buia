@@ -477,6 +477,10 @@ POLL_LOST = 30  # seconds a server may stay silent (restart, hiccup) before a jo
 # CogVideoX-2b (cogvideo service, chosen in the Settings panel) has one fixed format; these must equal cogvideo/server.py. Steps: 50 is the model card's value.
 # Measured on the 8 GB laptop: about 200-250 s at 10 steps, so the 1-hour timeout leaves room for 50 steps.
 COG_FORMAT, COG_STEPS, COG_DEFAULT_STEPS, COG_TIMEOUT = (720, 480, 49), (10, 50), 50, 3600
+NO_PICTURE_MODEL = ("error: the video model in use makes video from text only. Select Wan 2.2 TI2V 5B or CogVideoX 5B I2V in Settings "
+                    "to start a video from a picture or continue one.")
+NEEDS_PICTURE_MODEL = ("error: the video model in use (CogVideoX 5B I2V) starts every video from a picture: give a source (a picture, or a video to continue). "
+                       "Select CogVideoX 2B or Wan in Settings to make video from text.")
 GENERATED = DATA / "buia" / "generated"  # images and videos made by the tools
 MEDIA_MIME = {"png": "image/png", "webp": "image/webp", "webm": "video/webm"}  # what the chat UI can show
 MEDIA_FORMATS = {"img_gen": ("png", "webp"), "vid_gen": ("webm",)}
@@ -633,15 +637,24 @@ def generate_video(prompt: str, width: int = 256, height: int = 256, frames: int
     if not prompt:
         return "error: empty prompt"
     source = source_name(source)
-    if source and (sdmodels.cog_active() or sdmodels.video_start_support() is False):
-        return "error: the video model in use makes video from text only. Select Wan 2.2 TI2V 5B in Settings to start a video from a picture or continue one."
+    if source and sdmodels.video_start_support() is False:
+        return NO_PICTURE_MODEL
+    if not source and sdmodels.video_needs_picture():
+        return NEEDS_PICTURE_MODEL
     if sdmodels.cog_active():  # CogVideoX makes one format only: width, height and frames are not used
         steps = COG_DEFAULT_STEPS if steps is None else int(steps)
         if not COG_STEPS[0] <= steps <= COG_STEPS[1]:
             return f"error: steps must be between {COG_STEPS[0]} and {COG_STEPS[1]}"
         w, h, n = COG_FORMAT
-        return _sd_job("vid_gen", {"prompt": prompt, "width": w, "height": h, "video_frames": n, "seed": seed,
-                                   "sample_params": {"sample_steps": steps}, "output_format": "webm"}, cog=True)
+        body, join_with = {"prompt": prompt, "width": w, "height": h, "video_frames": n, "seed": seed,
+                           "sample_params": {"sample_steps": steps}, "output_format": "webm"}, ""
+        if source:  # CogVideoX I2V: the picture, or the last frame of the clip, is the first frame; the new part can be joined after the clip
+            try:
+                body["init_image"] = source_png(source, w, h, frame)
+                join_with = source if join and frame != "first" and source_is_video(source) else ""
+            except mediain.MediaError as e:
+                return f"error: {e}"
+        return _sd_job("vid_gen", body, cog=True, join_with=join_with)
     steps = 10 if steps is None else int(steps)
     if not (128 <= width <= VIDEO_MAX_SIDE and 128 <= height <= VIDEO_MAX_SIDE and width % 16 == 0 and height % 16 == 0):
         return f"error: width and height must be multiples of 16 between 128 and {VIDEO_MAX_SIDE}"
@@ -782,7 +795,7 @@ TOOLS = [
        "If the CogVideoX model is selected instead, it always makes 720x480 and 49 frames (6 s) and ignores width, height and frames; "
        "steps are 10 to 50 (default 50), it takes many minutes, and the prompt must be English and under about 150 words. "
        "source: the file name of an attached or generated picture to start the video from, or of a video to continue (its last frame is the start and the "
-       "new part is joined after it unless join is false); only some models can (Wan 2.2 TI2V), CogVideoX cannot.",
+       "new part is joined after it unless join is false); only some models can (Wan 2.2 TI2V, CogVideoX I2V); CogVideoX I2V cannot make a video without one.",
        {"prompt": S, "width": I, "height": I, "frames": I, "steps": I, "seed": I, "source": S, "join": {"type": "boolean"}}, ["prompt"]),
     fn("generate_image", "Make an image from a text prompt with the local image model. Slow: seconds to minutes. "
        "Saves a .png in buia/generated/. It unloads the chat model while it runs, so the next reply may start slowly. "
@@ -1489,6 +1502,8 @@ class VideoAsk(BaseModel):
 
 VIDEO_NOTES = {
     "cogvideo": f"The model fixes the format: {COG_FORMAT[0]}x{COG_FORMAT[1]}, {COG_FORMAT[2]} frames at 8 fps (6 s). English prompts, up to 226 tokens.",
+    "cogvideo-i2v": f"The model fixes the format: {COG_FORMAT[0]}x{COG_FORMAT[1]}, {COG_FORMAT[2]} frames at 8 fps (6 s). English prompts, up to 226 tokens. "
+                    "Every video starts from a picture: choose one (or a video to continue) in Start from.",
     "sd": f"Size, frames and steps stop at what was measured on the 8 GB GPU ({VIDEO_MAX_SIDE}x{VIDEO_MAX_SIDE}, {VIDEO_MAX_FRAMES} frames, "
           f"{VIDEO_MAX_STEPS} steps). An empty optional field keeps what the model was started with."}
 
@@ -1496,15 +1511,16 @@ VIDEO_NOTES = {
 @app.get("/api/video/params")
 def video_params(model: str = ""):
     """The form of one model: its engine and the parameters it takes (the defaults are what generate_video uses)."""
-    engine, args = video_engine(), ""
+    engine, args, start = video_engine(), "", sdmodels.video_needs_picture()
     if model:
         p = sdmodels.preset(model)
         if p["kind"] != "video":
             raise HTTPException(404, "not a video model")
-        engine, args = ("cogvideo" if p.get("engine") == "cogvideo" else "sd"), p.get("args", "")
+        engine, args, start = ("cogvideo" if p.get("engine") == "cogvideo" else "sd"), p.get("args", ""), bool(p.get("needs_picture"))
     hints = {k: v for k, v in (("cfg_scale", sdmodels.arg_value(args, "--cfg-scale")), ("sampler", sdmodels.arg_value(args, "--sampling-method")),
                                ("flow_shift", sdmodels.arg_value(args, "--flow-shift"))) if v}
-    return {"engine": engine, "note": VIDEO_NOTES[engine], "fields": videogen.fields(engine, VIDEO_CAPS, hints)}
+    return {"engine": engine, "note": VIDEO_NOTES[engine + "-i2v" if engine == "cogvideo" and start else engine],
+            "fields": videogen.fields(engine, VIDEO_CAPS, hints, start)}
 
 
 @app.post("/api/video/jobs")
@@ -1516,13 +1532,15 @@ def video_start(body: VideoAsk):
             raise HTTPException(409, "that model is not in use: choose Use for it in the list and wait for the video server to restart")
     try:
         job_body = videogen.build_body(engine, body.values, VIDEO_CAPS)
-        source = videogen.source_request(body.values) if engine == "sd" else None  # CogVideoX has no source field: whatever the client sent is not read
+        source = videogen.source_request(body.values) if engine == "sd" or sdmodels.video_needs_picture() else None  # CogVideoX 2B has no source field: whatever the client sent is not read
     except videogen.BadValue as e:
         raise HTTPException(400, str(e)) from None
     join_with = ""
+    if not source and sdmodels.video_needs_picture():
+        raise HTTPException(400, NEEDS_PICTURE_MODEL.removeprefix("error: "))
     if source:
         if sdmodels.video_start_support() is False:
-            raise HTTPException(400, "the video model in use makes video from text only: use Wan 2.2 TI2V 5B (Settings) to start from a picture or continue a video")
+            raise HTTPException(400, NO_PICTURE_MODEL.removeprefix("error: "))
         try:  # before the GPU is reserved: a missing or unreadable file must not hold it
             job_body["init_image"] = source_png(source["name"], job_body["width"], job_body["height"], source["frame"])
             join_with = source["name"] if source["join"] and source_is_video(source["name"]) else ""
