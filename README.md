@@ -28,7 +28,7 @@ over Tailscale.
 | `agent` | always | the FastAPI agent and the web UI on `127.0.0.1:8000` (the only published port) |
 | `searxng` | always | the search engine behind `web_search` (no published port) |
 | `sd`, `sd-video` | `-Sd` / `--sd` | stable-diffusion.cpp: image generation and video generation (Wan) |
-| `cogvideo` | `-CogVideo` / `--cogvideo` | CogVideoX 2B video generation (Diffusers, PyTorch) |
+| `cogvideo` | `-CogVideo` / `--cogvideo` | CogVideoX 2B and 5B I2V video generation (Diffusers, PyTorch) |
 
 ## Requirements
 
@@ -384,6 +384,25 @@ Then, in **Settings**:
    480 49 10` while `docker compose logs -f cogvideo` shows `step i/N`. If it is too slow, give the assistant fewer
    steps or lower the default (`COG_DEFAULT_STEPS` in `core/agent/agent.py`).
 
+### CogVideoX 5B I2V (picture to video)
+
+The same `cogvideo` service also runs **CogVideoX 5B I2V**, so *Start from* and **Continue this video** work with CogVideoX
+too. In **Settings** download *CogVideoX 5B I2V* (about 21.6 GB from `zai-org/CogVideoX-5b-I2V` into
+`sdmodels/CogVideoX-5b-I2V/`, a folder of its own) and **Use** it. It is one video model in use at a time, as for the 2B:
+
+- Every video starts from a picture (a video is continued from its last frame and joined after it, as with Wan). The
+  service takes the 5B model when the job carries a picture and the 2B model when it does not, but BUIA only sends what the
+  model in use accepts: with the I2V model a request without a source is refused, with the 2B model a request with one is.
+  To have both, download both and switch with **Use**.
+- Same format as the 2B: 720x480, 49 frames at 8 fps, English prompts of at most 226 tokens; the picture is scaled to fill
+  720x480 and the overflow is cut off.
+- The 11.3 GB transformer (bf16) is bigger than an 8 GB GPU, so it is moved to the GPU layer by layer
+  (`enable_sequential_cpu_offload`). That runs on any GPU but is slow, and it needs roughly 14 GB of free RAM (an estimate).
+  The fit check in Settings shows it as running with offload.
+- **Not tested on a real GPU.** What was checked: the job, the form and the chat tool with fakes, and the pipeline call of
+  Diffusers 0.43 with a tiny random model on the CPU. Speed, peak VRAM and RAM, and the quality of continued videos are not
+  measured. The same out-of-memory risk as for the 2B on the Ubuntu PC applies, more so.
+
 ## Pictures and videos as input
 
 Pictures (PNG, JPEG, WebP, GIF) and videos (WebM, MP4, MOV) can go into three places. They are stored in `inputs/` inside your
@@ -407,9 +426,10 @@ which is told what the file is and may open files only.
 - **Video dashboard.** *Start from* is a picture, where the video begins, or a video, which is continued from its last frame; the
   new part is joined after the old one (one new `generated/` file with the old video's size and frame rate; *Join to the
   original*: no keeps the new part alone). Under a finished image or video, **Change this image**, **Make a video from it** and
-  **Continue this video** fill that field. Only a video model that takes a picture can do this: **Wan 2.2 TI2V 5B** can. **Wan 2.1
-  T2V** and **CogVideoX** make video from text only, and the form says so instead of ignoring the picture (a server started
-  with flags BUIA does not know is tried).
+  **Continue this video** fill that field. Only a video model that takes a picture can do this: **Wan 2.2 TI2V 5B** and **CogVideoX 5B
+  I2V** can. **Wan 2.1 T2V** and **CogVideoX 2B** make video from text only, and the form says so instead of ignoring the
+  picture (a server started with flags BUIA does not know is tried). CogVideoX 5B I2V is the other way round: it cannot make
+  a video without a picture and refuses a request that has none.
 - **Chat tools.** `generate_image` and `generate_video` take `source` (the file name, which the model reads from the
   attachment line or from an earlier result), `strength`, `frame` and `join`, so "continue this video" or "make a picture
   like this one" work from the chat too.
