@@ -16,6 +16,7 @@ sdmodels/
 # runtime data BUIA writes into the buia folder, which is this folder (BUIA_PATH)
 /chats/
 /generated/
+/inputs/
 /memory/
 /BUIA.md
 /.buia-settings.json

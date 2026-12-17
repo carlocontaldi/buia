@@ -20,7 +20,8 @@ services:
       - models:/models
     # Router mode: no -m / -hf here. Models are downloaded, loaded and switched from the web UI.
     # -ngl is left unset on purpose: llama.cpp's default --fit then offloads only as much as fits in VRAM.
-    # --models-max 1: one model in VRAM at a time. --no-mmproj: text only, skips vision projector files.
+    # --models-max 1: one model in VRAM at a time. A vision projector (mmproj) next to a model is downloaded and loaded with it, so the model
+    # can read pictures; NO_VISION=1 in .env adds --no-mmproj: text only, no projector file, its VRAM is saved.
     # NB: no '#' comments inside the command block below, YAML would pass them to llama-server as arguments.
     command: >-
       --jinja
@@ -29,7 +30,7 @@ services:
       --flash-attn on
       -ctk ${KV_CACHE_TYPE:-q8_0} -ctv ${KV_CACHE_TYPE:-q8_0}
       --models-max 1
-      --no-mmproj
+      ${NO_VISION:+--no-mmproj}
       --host 0.0.0.0 --port 8080
       ${LLAMA_EXTRA_ARGS:-}
     # no "ports:" on purpose: only the agent container can reach llama-server
@@ -68,6 +69,7 @@ services:
       BUIA_PASSWORD: ${BUIA_PASSWORD:-}   # web UI login password; empty = nobody can log in
       BUIA_SESSION_SALT: ${BUIA_SESSION_SALT:-}   # stable per-install salt for deriving the session-signing key
       WEB_ACCESS: ${WEB_ACCESS:-on}       # the web_search and web_fetch tools; off removes both
+      NO_VISION: ${NO_VISION:-}           # 1: chat models do not read pictures (the fit check then leaves the projector out); also llama's --no-mmproj
       SEARCH_URL: http://searxng:8080     # SearXNG service; DevSkim: ignore DS137138
       NVIDIA_DRIVER_CAPABILITIES: utility   # only nvidia-smi (to read VRAM for the model fit check), no compute
     deploy:

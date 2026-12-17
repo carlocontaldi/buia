@@ -11,6 +11,8 @@ import re
 import secrets
 from pathlib import Path
 
+from mediain import NAME_RE
+
 LOG_NAME = "active-video.log"  # sd-run.sh names the log after its active file (active-video.args)
 SAMPLERS = ("euler", "euler_a", "heun", "dpm2", "dpm++2s_a", "dpm++2m", "dpm++2mv2", "ipndm", "ipndm_v", "lcm", "ddim_trailing", "tcd",
             "res_multistep", "res_2s", "er_sde", "euler_cfg_pp", "euler_a_cfg_pp", "euler_ge", "dpm++2m_sde", "dpm++2m_sde_bt", "lms")  # sd.cpp master-920
@@ -29,20 +31,52 @@ def number(key, label, kind, lo, hi, step, default, help, hint=None):
             "placeholder": hint or ("model default" if default is None else "")}
 
 
-def fields(engine: str, caps: dict, hints: dict | None = None) -> list[dict]:
-    """The parameters of one engine, in the order of the form. hints: what the model's own flags set (cfg_scale, sampler, flow_shift)."""
+def source_fields(video: bool) -> list[dict]:
+    """The inputs of a job that starts from a picture or a clip (mediain.py). The form shows `source` as a picker of attached and generated files."""
+    out = [{"key": "source", "label": "Start from" if video else "Base", "type": "source", "default": None, "placeholder": "",
+            "help": ("A picture is where the video starts; a video is continued from its last frame. Needs a model that takes a picture, such as Wan 2.2 TI2V or CogVideoX I2V. "
+                     "The picture is scaled to fill the video's size and the overflow is cut off.") if video else
+            "A picture, or a frame of a video, to change instead of starting from noise. It is scaled to fill the size below and the overflow is cut off."},
+           {"key": "frame", "label": "Frame of a video", "type": "select", "options": ["last", "first"], "default": None, "placeholder": "last",
+            "help": "Which frame a video source gives. Empty means the last one."}]
+    if video:
+        out.append({"key": "join", "label": "Join to the original", "type": "select", "options": ["yes", "no"], "default": None, "placeholder": "yes",
+                    "help": "With a video as the source: yes puts the new part after it in one video, no keeps the new part alone."})
+    return out
+
+
+def source_request(values: dict) -> dict | None:
+    """{"name", "frame", "join"} when the form names a source file, else None. BadValue for something that is not one of our file names."""
+    raw = values.get("source")
+    if _blank(raw):
+        return None
+    name = raw.strip().rsplit("/", 1)[-1] if isinstance(raw, str) else ""
+    if not NAME_RE.fullmatch(name):
+        raise BadValue("The source must be an attached or generated picture or video")
+    frame, join = values.get("frame"), values.get("join")
+    frame, join = "last" if _blank(frame) else frame, "yes" if _blank(join) else join
+    if frame not in ("first", "last"):
+        raise BadValue("Frame must be first or last")
+    if join not in ("yes", "no"):
+        raise BadValue("Join must be yes or no")
+    return {"name": name, "frame": frame, "join": join == "yes" and frame == "last"}
+
+
+def fields(engine: str, caps: dict, hints: dict | None = None, start: bool = False) -> list[dict]:
+    """The parameters of one engine, in the order of the form. hints: what the model's own flags set (cfg_scale, sampler, flow_shift).
+    start: the cogvideo model starts from a picture (CogVideoX I2V), so the form has the source fields; the sd form always has them."""
     hints = hints or {}
     negative = {"key": "negative_prompt", "label": "Negative prompt", "type": "text", "default": "", "placeholder": "",
                 "help": "What to keep out of the video."}
     seed = number("seed", "Seed", int, -1, MAX_SEED, 1, -1, "-1 picks a random one. The same seed and settings make the same video.")
     if engine == "cogvideo":
         lo, hi = caps["cog_steps"]
-        return [negative,
+        return [*(source_fields(True) if start else []), negative,
                 number("steps", "Steps", int, lo, hi, 1, caps["cog_default_steps"], "More steps take longer and usually look cleaner (the model card uses 50)."),
                 number("guidance", "Guidance scale", float, 1, 20, 0.5, 6.0, "How closely the video follows the prompt (the model card uses 6)."),
                 seed]
     side, frames, steps = caps["side"], caps["frames"], caps["steps"]
-    return [negative,
+    return [*source_fields(True), negative,
             number("width", "Width", int, 128, side, 16, 256, f"Multiple of 16, up to {side}."),
             number("height", "Height", int, 128, side, 16, 256, f"Multiple of 16, up to {side}."),
             number("frames", "Frames", int, 5, frames, 4, 17, f"5, 9, 13 ... up to {frames}. Frames divided by fps is the length."),

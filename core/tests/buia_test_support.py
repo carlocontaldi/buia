@@ -13,4 +13,5 @@ def configure_agent_data(agent):
     agent.ROOTS = [(_DATA / "buia").resolve(), (_DATA / "vault").resolve()]
     agent.CHATS = _DATA / "buia" / "chats"
     agent.GENERATED = _DATA / "buia" / "generated"
+    agent.INPUTS = _DATA / "buia" / "inputs"
     agent.models.SETTINGS = _DATA / "buia" / ".buia-settings.json"

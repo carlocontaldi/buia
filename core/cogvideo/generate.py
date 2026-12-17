@@ -1,11 +1,14 @@
-"""One CogVideoX-2b job, run in its own process by server.py: when it ends, all of its VRAM and RAM go back to the system.
+"""One CogVideoX job, run in its own process by server.py: when it ends, all of its VRAM and RAM go back to the system.
 
-usage: python generate.py <job.json>      job: {"prompt": str, "seed": int, "steps": int, "out": "<path>.webm", optional "negative": str, "guidance": float}
+usage: python generate.py <job.json>      job: {"prompt": str, "seed": int, "steps": int, "out": "<path>.webm", optional "negative": str, "guidance": float,
+                                                 "image": base64 png of 720x480}
+Without "image" it is text to video with CogVideoX-2b; with one it is picture to video with CogVideoX-5b-I2V, the picture being the first frame.
 On failure it writes the message to "<out>.error" and exits with 1. While it runs it keeps "<out>.progress" up to date (server.py shows it to the dashboard).
 
 Two stages, so that it fits an 8 GB GPU:
   1. the T5-XXL text encoder (9.5 GB in fp16, bigger than the GPU) turns the prompt into embeddings on the CPU, then is freed;
-  2. the 3.4 GB transformer and the VAE take turns on the GPU (enable_model_cpu_offload) to denoise and decode.
+  2. the 3.4 GB transformer and the VAE take turns on the GPU (enable_model_cpu_offload) to denoise and decode. The I2V transformer is 11.3 GB
+     (bf16, the model card's dtype), bigger than the GPU: it uses enable_sequential_cpu_offload, which moves it layer by layer (slow, but any GPU works).
 The model fixes the format: 720x480, 49 frames at 8 fps (6 s), prompts of at most 226 tokens, English only.
 """
 import gc
@@ -17,7 +20,8 @@ import sys
 import tempfile
 from pathlib import Path
 
-MODEL = Path(os.getenv("COG_MODEL_DIR", "/models/CogVideoX-2b"))  # the folder the Settings panel downloads (sdmodels/CogVideoX-2b)
+MODEL = Path("/models/CogVideoX-2b")  # the folder the Settings panel downloads (sdmodels/CogVideoX-2b)
+I2V_MODEL = Path("/models/CogVideoX-5b-I2V")  # same for the picture-to-video model (sdmodels/CogVideoX-5b-I2V)
 WIDTH, HEIGHT, FRAMES, FPS, GUIDANCE = 720, 480, 49, 8, 6.0      # model card values
 MAX_TOKENS = 226
 
@@ -32,28 +36,42 @@ def report(out: str, phase: str, step: int = 0, steps: int = 0) -> None:
         pass  # progress is only information: a full disk must not cost the video
 
 
-def embed(prompt: str, negative: str = ""):
-    """(prompt, negative prompt) -> embeddings, fp16 as the transformer wants them."""
+def pipeline(image: bool):
+    """(pipeline class, model folder, dtype of the transformer and the embeddings) of the text-to-video or the picture-to-video model."""
     import torch
-    from diffusers import CogVideoXPipeline
+    import diffusers
 
-    pipe = CogVideoXPipeline.from_pretrained(MODEL, transformer=None, vae=None, dtype=torch.bfloat16)  # text encoder only
+    if image:
+        return diffusers.CogVideoXImageToVideoPipeline, I2V_MODEL, torch.bfloat16
+    return diffusers.CogVideoXPipeline, MODEL, torch.float16
+
+
+def embed(prompt: str, negative: str = "", image: bool = False):
+    """(prompt, negative prompt) -> embeddings in the dtype the transformer wants them (fp16 for 2b, bf16 for 5b-I2V)."""
+    import torch
+
+    cls, folder, dtype = pipeline(image)
+    pipe = cls.from_pretrained(folder, transformer=None, vae=None, dtype=torch.bfloat16)  # text encoder only
     with torch.no_grad():
         pos, neg = pipe.encode_prompt(prompt, negative_prompt=negative, do_classifier_free_guidance=True, num_videos_per_prompt=1,
                                       max_sequence_length=MAX_TOKENS, device="cpu", dtype=torch.bfloat16)
-    return pos.to(torch.float16), neg.to(torch.float16)
+    return pos.to(dtype), neg.to(dtype)
 
 
-def render(pos, neg, steps: int, seed: int, device: str = "cuda", guidance: float = GUIDANCE, report=lambda *a: None):
-    """Embeddings -> uint8 frames (FRAMES, HEIGHT, WIDTH, 3). report(phase, step, steps) is called as it goes."""
+def render(pos, neg, steps: int, seed: int, device: str = "cuda", guidance: float = GUIDANCE, report=lambda *a: None, image=None):
+    """Embeddings -> uint8 frames (FRAMES, HEIGHT, WIDTH, 3). report(phase, step, steps) is called as it goes.
+    image: a PIL picture of WIDTH x HEIGHT = the first frame (picture to video with the I2V model); None = text to video."""
     import numpy as np
     import torch
-    from diffusers import CogVideoXPipeline
 
     report("loading")
-    pipe = CogVideoXPipeline.from_pretrained(MODEL, text_encoder=None, tokenizer=None, dtype=torch.float16)  # no text encoder
+    cls, folder, dtype = pipeline(image is not None)
+    pipe = cls.from_pretrained(folder, text_encoder=None, tokenizer=None, dtype=dtype)  # no text encoder
     if device == "cuda":
-        pipe.enable_model_cpu_offload()  # transformer and VAE take turns on the GPU
+        if image is None:
+            pipe.enable_model_cpu_offload()  # transformer and VAE take turns on the GPU
+        else:
+            pipe.enable_sequential_cpu_offload()  # the 11.3 GB transformer does not fit an 8 GB GPU: it moves layer by layer
     pipe.vae.enable_tiling()
     pipe.vae.enable_slicing()
 
@@ -69,7 +87,8 @@ def render(pos, neg, steps: int, seed: int, device: str = "cuda", guidance: floa
     neg = neg.to(dev)
 
     report("sampling", 0, steps)
-    frames = pipe(prompt_embeds=pos, negative_prompt_embeds=neg, height=HEIGHT, width=WIDTH, num_frames=FRAMES,
+    start = {} if image is None else {"image": image}
+    frames = pipe(**start, prompt_embeds=pos, negative_prompt_embeds=neg, height=HEIGHT, width=WIDTH, num_frames=FRAMES,
                   num_inference_steps=steps, guidance_scale=guidance, generator=torch.Generator(device).manual_seed(seed),
                   output_type="np", callback_on_step_end=progress).frames[0]
     return (np.clip(frames, 0, 1) * 255).round().astype(np.uint8)
@@ -98,6 +117,23 @@ def write_webm(frames, path: Path) -> None:
         os.replace(scratch, output)
 
 
+def load_image(data: str):
+    """The job's base64 png as an RGB picture of exactly WIDTH x HEIGHT (Pillow comes with diffusers). ValueError for anything else."""
+    import base64
+    import binascii
+    import io
+    from PIL import Image, UnidentifiedImageError
+
+    try:
+        with Image.open(io.BytesIO(base64.b64decode(data, validate=True))) as im:
+            im.load()
+            if im.format != "PNG" or im.size != (WIDTH, HEIGHT):
+                raise ValueError(f"the start picture must be a {WIDTH}x{HEIGHT} png")
+            return im.convert("RGB")
+    except (binascii.Error, UnidentifiedImageError, OSError) as e:
+        raise ValueError(f"the start picture could not be read ({type(e).__name__})") from None
+
+
 def generated(name: str) -> str:
     """Path in the temp folder of a generated job file (32 hex digits + .json or .webm); ValueError for anything else."""
     base = os.path.realpath(tempfile.gettempdir())
@@ -120,10 +156,14 @@ def run(job: dict, device: str = "cuda") -> None:
     def say(phase: str, step: int = 0, steps: int = 0) -> None:
         report(out, phase, step, steps)
 
+    image = load_image(job["image"]) if job.get("image") else None  # before the slow part: a bad picture fails at once
+    folder = I2V_MODEL if image is not None else MODEL
+    if not (folder / "model_index.json").is_file():
+        raise FileNotFoundError(f"{folder.name} is not downloaded: get it in the Settings panel first")
     say("text")
-    pos, neg = embed(job["prompt"], job.get("negative", ""))
+    pos, neg = embed(job["prompt"], job.get("negative", ""), image is not None)
     gc.collect()  # the text encoder is out of scope here: give its 9.5 GB back before the transformer loads
-    frames = render(pos, neg, job["steps"], job["seed"], device, job.get("guidance", GUIDANCE), say)
+    frames = render(pos, neg, job["steps"], job["seed"], device, job.get("guidance", GUIDANCE), say, image)
     say("saving")
     write_webm(frames, Path(out))
 

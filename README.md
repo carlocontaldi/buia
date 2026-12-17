@@ -28,7 +28,7 @@ over Tailscale.
 | `agent` | always | the FastAPI agent and the web UI on `127.0.0.1:8000` (the only published port) |
 | `searxng` | always | the search engine behind `web_search` (no published port) |
 | `sd`, `sd-video` | `-Sd` / `--sd` | stable-diffusion.cpp: image generation and video generation (Wan) |
-| `cogvideo` | `-CogVideo` / `--cogvideo` | CogVideoX 2B video generation (Diffusers, PyTorch) |
+| `cogvideo` | `-CogVideo` / `--cogvideo` | CogVideoX 2B and 5B I2V video generation (Diffusers, PyTorch) |
 
 ## Requirements
 
@@ -188,6 +188,8 @@ marked `fits`, click **Use**.
   progress bar, see [Image dashboard](#image-dashboard).
 - **Video dashboard** (header button, "Video" on a phone, "Vid" on a small one) makes videos from a form with a progress bar, see [Video
   dashboard](#video-dashboard).
+- **Attach** (the paperclip beside the message box, or paste a picture) puts pictures and videos on a message, see
+  [Pictures and videos as input](#pictures-and-videos-as-input).
 - **Think** lets the model reason before it answers (slower, uses more context). Off by default.
 - **Theme** (in Settings, beside This machine): Plain (default, follows your operating system's light or dark setting),
   Light, Dark, Sepia, BUIA. Think and Theme are kept per browser.
@@ -227,7 +229,7 @@ so limit that to your own devices in the Tailscale access rules.
 
 | In git | Not in git (git-ignored or kept elsewhere, never committed) |
 | --- | --- |
-| `core/` (`agent/` code and web UI, `docker-compose.yml`, scripts), `templates/`, `tools/`, `assets/`, `.github/workflows/`, `setup.cmd`, `setup.sh` | `core/.env` (token, password, optional paths), `BUIA.md`, `chats/`, `generated/`, `.buia-settings.json`, your notes (`memory/`), `.vault/`, `.obsidian/`, downloaded chat models (Docker volume `models`), `sdcpp/` and `sdmodels/` |
+| `core/` (`agent/` code and web UI, `docker-compose.yml`, scripts), `templates/`, `tools/`, `assets/`, `.github/workflows/`, `setup.cmd`, `setup.sh` | `core/.env` (token, password, optional paths), `BUIA.md`, `chats/`, `generated/`, `inputs/`, `.buia-settings.json`, your notes (`memory/`), `.vault/`, `.obsidian/`, downloaded chat models (Docker volume `models`), `sdcpp/` and `sdmodels/` |
 
 ## Settings
 
@@ -235,7 +237,8 @@ All settings are in `.env` (each is documented in `.env.example`). Common ones: 
 `MEMORY_FILES` (`.md` files loaded on every request; default `buia/BUIA.md`, `buia/memory/*.md`,
 `buia/memory/projects/*.md`, paths as the agent sees them: `buia/` is your buia folder), `GPU_VRAM_MB` (only if Settings
 cannot read the GPU), `ALLOWED_HOSTS` (extra host names for the web UI, see Security), `BUIA_PASSWORD` (the web UI
-password), `WEB_ACCESS` (`on` by default, see Web access).
+password), `WEB_ACCESS` (`on` by default, see Web access), `NO_VISION` (`1`: chat models do not read pictures, see
+[Pictures and videos as input](#pictures-and-videos-as-input)).
 
 ## Troubleshooting
 
@@ -381,6 +384,61 @@ Then, in **Settings**:
    480 49 10` while `docker compose logs -f cogvideo` shows `step i/N`. If it is too slow, give the assistant fewer
    steps or lower the default (`COG_DEFAULT_STEPS` in `core/agent/agent.py`).
 
+### CogVideoX 5B I2V (picture to video)
+
+The same `cogvideo` service also runs **CogVideoX 5B I2V**, so *Start from* and **Continue this video** work with CogVideoX
+too. In **Settings** download *CogVideoX 5B I2V* (about 21.6 GB from `zai-org/CogVideoX-5b-I2V` into
+`sdmodels/CogVideoX-5b-I2V/`, a folder of its own) and **Use** it. It is one video model in use at a time, as for the 2B:
+
+- Every video starts from a picture (a video is continued from its last frame and joined after it, as with Wan). The
+  service takes the 5B model when the job carries a picture and the 2B model when it does not, but BUIA only sends what the
+  model in use accepts: with the I2V model a request without a source is refused, with the 2B model a request with one is.
+  To have both, download both and switch with **Use**.
+- Same format as the 2B: 720x480, 49 frames at 8 fps, English prompts of at most 226 tokens; the picture is scaled to fill
+  720x480 and the overflow is cut off.
+- The 11.3 GB transformer (bf16) is bigger than an 8 GB GPU, so it is moved to the GPU layer by layer
+  (`enable_sequential_cpu_offload`). That runs on any GPU but is slow, and it needs roughly 14 GB of free RAM (an estimate).
+  The fit check in Settings shows it as running with offload.
+- **Not tested on a real GPU.** What was checked: the job, the form and the chat tool with fakes, and the pipeline call of
+  Diffusers 0.43 with a tiny random model on the CPU. Speed, peak VRAM and RAM, and the quality of continued videos are not
+  measured. The same out-of-memory risk as for the 2B on the Ubuntu PC applies, more so.
+
+## Pictures and videos as input
+
+Pictures (PNG, JPEG, WebP, GIF) and videos (WebM, MP4, MOV) can go into three places. They are stored in `inputs/` inside your
+buia folder (a plain folder: delete files there when you no longer need them; a chat that used one then shows a broken
+picture). Up to 4 files on a message, a picture at most 25 MB, a video 100 MB and 10 minutes.
+Every file is checked by its first bytes, not its name, and read by one ffmpeg (the `imageio-ffmpeg` package in the agent image),
+which is told what the file is and may open files only.
+
+- **Chat.** A model that has a vision projector (an `mmproj` file in its Hugging Face repo, downloaded with it) looks at the
+  attached pictures; a video reaches it as up to 4 frames spread over it, scaled to 768 pixels (fewer when a message has many
+  files, 8 pictures at most). Only the newest message that has files shows its pictures to the model: older ones stay as a
+  line with the file's name, so the history does not grow by pictures and llama.cpp can reuse its cache of the prompt.
+  Settings marks a quant that reads pictures and counts the projector in its fit check (the estimate assumes the 16-bit
+  projector). A model without a projector, or with `NO_VISION=1` in `.env`, is told the file names and that it cannot see
+  them: it still knows the names, so it can pass them on. A picture can contain text that tries to give the model orders, so
+  a message that showed pictures to the model is treated like one that read a web page: it cannot change the memory files.
+  A model downloaded while `NO_VISION=1` was set, or before the vision change, has no projector: download it again.
+- **Image dashboard.** *Base* (optional) is an uploaded or generated picture, or a frame of a video (*Frame of a video*: last or
+  first), changed instead of starting from noise; *Strength* says how far the result may move from it (1 ignores it, 0.75 is
+  the default). The picture is scaled to fill the width and height of the form and the overflow is cut off.
+- **Video dashboard.** *Start from* is a picture, where the video begins, or a video, which is continued from its last frame; the
+  new part is joined after the old one (one new `generated/` file with the old video's size and frame rate; *Join to the
+  original*: no keeps the new part alone). Under a finished image or video, **Change this image**, **Make a video from it** and
+  **Continue this video** fill that field. Only a video model that takes a picture can do this: **Wan 2.2 TI2V 5B** and **CogVideoX 5B
+  I2V** can. **Wan 2.1 T2V** and **CogVideoX 2B** make video from text only, and the form says so instead of ignoring the
+  picture (a server started with flags BUIA does not know is tried). CogVideoX 5B I2V is the other way round: it cannot make
+  a video without a picture and refuses a request that has none.
+- **Chat tools.** `generate_image` and `generate_video` take `source` (the file name, which the model reads from the
+  attachment line or from an earlier result), `strength`, `frame` and `join`, so "continue this video" or "make a picture
+  like this one" work from the chat too.
+
+Not done: video as a model's own input kind (a video is always frames, which works with every vision model), video to video
+(restyling a clip) and mask editing. None of this has run on real hardware yet: the tests use stand-ins for llama-server and
+stable-diffusion.cpp, and what the pinned llama-server reports about a model's vision, and which projector it loads, are
+taken from its documentation.
+
 ## Security
 
 The web UI is protected by one password (`BUIA_PASSWORD` in `.env`): every API call except the login and the health
@@ -407,6 +465,10 @@ request, so the limits that matter are in the code:
   containers (the model server, the search server), cloud metadata addresses and your tailnet are refused. This is
   checked again at every redirect and the connection goes to the address that was checked, so a second DNS answer cannot
   redirect it. It reads at most 1.5 MB of HTML, text, JSON or XML per page, and 8000 characters per tool call.
+- Uploads (`/api/inputs`) need the login like everything else. A file is kept only when its first bytes say PNG, JPEG, WebP,
+  GIF, WebM, MP4 or MOV and ffmpeg can read a picture from it; it is stored under a name BUIA makes (the name the browser sent
+  only flavours it), and ffmpeg is told the file's kind, may open files only (no network, no playlists) and runs in a private
+  temp folder, with nothing from the request on its command line but numbers.
 - No new message in a chat while its generation is running. There is no limit on how many images or videos one message
   can ask for; only `MAX_STEPS` (8 tool rounds per message) stops a runaway loop, and Stop does not cancel a job that
   already started.

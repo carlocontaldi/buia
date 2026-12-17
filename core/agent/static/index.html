@@ -36,6 +36,16 @@
   button { font: inherit; border: 0; border-radius: 8px; padding: 8px 14px; background: var(--accent); color: var(--accent-fg); }
   button.plain { background: none; color: var(--mute); padding: 4px 8px; }
   #stop { background: #dc2626; color: #fff; }
+  #attach { align-self: center; font-size: 18px; line-height: 1; }
+  #atts { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 6px 8px 0; border-top: 1px solid var(--line); font-size: 12px; color: var(--mute); }
+  #atts[hidden] { display: none; }
+  .att { display: flex; align-items: center; gap: 6px; background: var(--bot); border-radius: 8px; padding: 3px 4px 3px 3px; max-width: 100%; }
+  .att img, .att video, .srcprev { width: 36px; height: 36px; object-fit: cover; border-radius: 4px; flex: none; }
+  .att span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 14em; }
+  .att button { padding: 0 6px; }
+  .user .media { max-height: 160px; width: auto; }
+  .srcrow { display: flex; align-items: center; gap: 8px; }
+  .srcrow .srcprev:not([src]) { display: none; }
   #panel, #mpanel, #vpanel, #ipanel, #gpanel { position: absolute; top: 66px; left: 0; right: 0; bottom: 0; z-index: 2; overflow-y: auto; background: var(--bg); padding: 8px 12px; }
   h3 { margin: 14px 0 6px; font-size: 14px; }
   .muted { font-size: 12px; color: var(--mute); margin: 2px 0; }
@@ -212,7 +222,10 @@
 <div id="gpanel" hidden></div>
 <div id="log"></div>
 <div id="welcome"><img src="/buia-logo-256.png" alt="" width="124" height="124" loading="lazy"><h1>Hey! 👋</h1><p>How can I help you today?</p></div>
+<div id="atts" hidden></div>
 <form id="f">
+  <button id="attach" class="plain" type="button" title="Attach pictures or videos to this message (a vision model reads them; the image and video tools can build on them)" aria-label="Attach a picture or video">📎</button>
+  <input id="afile" type="file" multiple hidden accept="image/png,image/jpeg,image/webp,image/gif,video/webm,video/mp4,video/quicktime">
   <textarea id="box" rows="2" placeholder="Message (Ctrl+Enter to send)"></textarea>
   <button id="send">Send</button>
   <button id="stop" type="button" hidden>Stop</button>
@@ -456,7 +469,7 @@ function renderQuants(j) {
   if (a && a.swa) box.append(el('div', { class: 'muted', textContent: 'Sliding-window attention: the KV estimate is an upper bound.' }));
   for (const q of j.quants) {
     const have = state.models.some(m => m.id.toLowerCase() === q.id.toLowerCase());
-    const need = `needs about ${GB(q.need_mb)}` + (j.hardware.usable_mb != null ? ` of ${GB(j.hardware.usable_mb)} usable` : '') + (q.max_ctx != null ? ` · max context about ${Math.floor(q.max_ctx / 1024)}k` : '');
+    const need = `needs about ${GB(q.need_mb)}` + (j.hardware.usable_mb != null ? ` of ${GB(j.hardware.usable_mb)} usable` : '') + (q.max_ctx != null ? ` · max context about ${Math.floor(q.max_ctx / 1024)}k` : '') + (q.vision_mb ? ` · reads pictures (its vision projector, ${GB(q.vision_mb)}, is included)` : '');
     const btn = el('button', { textContent: have ? 'Installed' : !q.disk_ok ? 'Not enough disk' : q.verdict === 'no' ? 'Download anyway' : 'Download', disabled: have || !q.disk_ok, onclick: () => startDownload(j.repo, q) });
     box.append(el('div', { class: 'q' },
       el('div', { class: 'qh' }, el('b', { textContent: q.tag }), el('span', { textContent: size(q.size_mb) + (q.shards > 1 ? ` (${q.shards} files)` : '') }),
@@ -480,14 +493,15 @@ $('models').onclick = () => {
 };
 
 async function ask(text) {
-  bubble('user').set(text);
+  const sent = attached; attached = []; renderAtts();
+  const ub = bubble('user'); ub.set(text); sent.forEach(a => ub.media(a));
   const b = bubble('assistant'); b.set('…'); log.scrollTop = log.scrollHeight;
   let started = false, failed = false, aborted = false, gotText = false;
   const first = () => { if (!started) { b.set(''); started = true; } };
   ctl = new AbortController(); setBusy(true);
   try {
     const r = await fetch('/api/chat', { method: 'POST', headers: { 'Content-Type': 'application/json' },
-                                         body: JSON.stringify({ chat_id: chatId, message: text, think: thinkBox.checked }), signal: ctl.signal });
+                                         body: JSON.stringify({ chat_id: chatId, message: text, think: thinkBox.checked, attachments: sent.map(a => a.name) }), signal: ctl.signal });
     if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || r.status);
     const reader = r.body.getReader(), dec = new TextDecoder(); let buf = '';
     for (;;) {
@@ -506,7 +520,7 @@ async function ask(text) {
     first(); aborted = e.name === 'AbortError'; failed = failed || !aborted;
     b.add(aborted ? '\n[stopped]' : '\n[error: ' + e.message + ']');
   } finally {
-    if ((failed || aborted) && !gotText) box.value = text;  // no reply was saved: let the user resend
+    if ((failed || aborted) && !gotText) { box.value = text; attached = sent; renderAtts(); }  // no reply was saved: let the user resend
     setBusy(false); ctl = null; refreshModels();
     if ((failed || aborted) && chatId) resync(chatId, text);
   }
@@ -537,7 +551,43 @@ async function watchPending(id) {
   }
 }
 
-function newChat() { chatId = null; history.replaceState(null, '', location.pathname); log.innerHTML = ''; panel.hidden = true; mpanel.hidden = true; vpanel.hidden = true; ipanel.hidden = true; gpanel.hidden = true; }
+// ---------- files on a message (agent/mediain.py): uploaded when picked, sent by name ----------
+let attached = [], uploading = 0, attErr = '';
+const MAX_ATTACH = 4;
+async function uploadFile(file) {
+  const r = await fetch('/api/inputs', { method: 'POST', headers: { 'X-Filename': encodeURIComponent(file.name || 'pasted'), 'Content-Type': 'application/octet-stream' }, body: file });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(typeof j.detail === 'string' ? j.detail : 'error ' + r.status);
+  return j;
+}
+function renderAtts() {
+  const box = $('atts'); box.textContent = '';
+  for (const a of attached) {
+    const thumb = el(a.kind === 'video' ? 'video' : 'img', { src: a.url, muted: true, preload: 'metadata', alt: '' });
+    box.append(el('div', { class: 'att' }, thumb, el('span', { textContent: a.name.replace(/^\d{8}-\d{6}-|-[0-9a-f]{16}(?=\.)/g, '') }),
+                  el('button', { class: 'plain', type: 'button', title: 'Remove', textContent: '✕', onclick: () => { attached = attached.filter(x => x !== a); renderAtts(); } })));
+  }
+  if (uploading) box.append(el('span', { textContent: 'uploading…' }));
+  if (attErr) box.append(el('span', { class: 'bad', textContent: attErr }));
+  box.hidden = !box.hasChildNodes();
+}
+async function addFiles(files) {
+  attErr = '';
+  for (const f of files) {
+    if (attached.length + uploading >= MAX_ATTACH) { attErr = 'At most ' + MAX_ATTACH + ' files on a message.'; break; }
+    uploading++; renderAtts();
+    try { attached.push(await uploadFile(f)); } catch (e) { attErr = f.name + ': ' + e.message; }
+    uploading--; renderAtts();
+  }
+}
+$('attach').onclick = () => $('afile').click();
+$('afile').onchange = () => { addFiles([...$('afile').files]); $('afile').value = ''; };
+box.onpaste = e => {  // a picture copied from somewhere
+  const fs = [...(e.clipboardData?.files || [])].filter(f => /^(image|video)\//.test(f.type));
+  if (fs.length) { e.preventDefault(); addFiles(fs); }
+};
+
+function newChat() { attached = []; renderAtts(); chatId = null; history.replaceState(null, '', location.pathname); log.innerHTML = ''; panel.hidden = true; mpanel.hidden = true; vpanel.hidden = true; ipanel.hidden = true; gpanel.hidden = true; }
 
 const CHAT_ID = /^[0-9]{8}-[0-9]{6}-[0-9a-f]{4}$/; // the shape of the ids the agent makes
 function chatUrl(id) { if (!CHAT_ID.test(id)) throw new Error('not a chat id'); return '/api/chats/' + encodeURIComponent(id); }
@@ -554,6 +604,7 @@ async function openChat(id) {
           m.pending ? (m.content ? m.content + '\n' : '') + '⏳ generating the ' + (m.pending.tool === 'generate_video' ? 'video' : 'image') + '… it will appear here when it is done' : m.content);
     if (m.thinking) b.think(m.thinking);
     (m.trace || []).forEach(t => b.tool(t));
+    (m.attachments || []).forEach(x => b.media(x));
     (m.media || []).forEach(x => b.media(x));
   }
   panel.hidden = true; log.scrollTop = log.scrollHeight;
@@ -611,6 +662,43 @@ async function showChats() {
   panel.hidden = false;
 }
 
+
+// ---------- the source of an image or video job (agent/mediain.py): a picture or clip that is uploaded or was generated ----------
+const srcLabel = s => { const m = /^(\d{4})(\d\d)(\d\d)-(\d\d)(\d\d)\d\d-(.*)-[0-9a-f]{16}\.\w+$/.exec(s.name); return s.kind + ' · ' + (m ? m[3] + '.' + m[2] + ' ' + m[4] + ':' + m[5] + ' · ' + m[6] : s.name) + (s.origin === 'generated' ? ' (made here)' : ''); };
+async function fillSources(x, want) {  // the options of one source picker: nothing, then the newest files; want is selected when it exists
+  const have = x.value;
+  const list = (await api('GET', '/api/sources')).sources;
+  x.replaceChildren(el('option', { value: '', textContent: 'nothing: text only' }), ...list.map(s => el('option', { value: s.name, textContent: srcLabel(s), dataset: { url: s.url, kind: s.kind } })));
+  const pick = want || have;
+  x.value = list.some(s => s.name === pick) ? pick : '';
+}
+function sourceExtras(x, saved, prefix) {  // the upload button and the preview beside a picker (x), as the elements to put in its label
+  let prev = el('img', { class: 'srcprev', alt: '' });
+  const file = el('input', { type: 'file', hidden: true, accept: $('afile').accept }), msg = $(prefix + 'msg');
+  const show = () => {
+    const o = x.selectedOptions[0], tag = o && o.dataset.kind === 'video' ? 'video' : 'img';
+    if (prev.tagName.toLowerCase() !== tag) { const n = el(tag, { class: 'srcprev', alt: '' }); if (tag === 'video') { n.muted = true; n.preload = 'metadata'; } prev.replaceWith(n); prev = n; }
+    if (o && o.dataset.url) prev.src = o.dataset.url; else prev.removeAttribute('src');
+  };
+  const up = el('button', { type: 'button', class: 'plain', textContent: 'Upload…', onclick: () => file.click() });
+  file.onchange = async () => {
+    const f = file.files[0]; file.value = ''; if (!f) return;
+    up.disabled = true; msg.textContent = '';
+    try { const e = await uploadFile(f); await fillSources(x, e.name); x.dispatchEvent(new Event('change')); } catch (err) { msg.textContent = f.name + ': ' + err.message; }
+    up.disabled = false;
+  };
+  x.addEventListener('change', show);
+  fillSources(x, saved).then(show).catch(() => {});
+  return [el('div', { class: 'srcrow' }, up, prev), file];
+}
+async function useAsSource(prefix, url) {  // the "continue / base / start" buttons under a result
+  if (prefix === 'v' && vpanel.hidden) await $('vopen').onclick();
+  if (prefix === 'i' && ipanel.hidden) await $('iopen').onclick();
+  const x = document.getElementById(prefix + 'f-source');
+  if (!x) { $(prefix + 'msg').textContent = 'The model in use has no source input.'; return; }
+  await fillSources(x, url.split('/').pop()); x.dispatchEvent(new Event('change')); x.scrollIntoView({ block: 'nearest' });
+}
+
 // ---------- video: one form per model (its own parameters, agent/videogen.py) and a progress bar while a video is made ----------
 const PHASE = { queued: 'Waiting in the queue', starting: 'Starting', text: 'Encoding the prompt (CPU)', loading: 'Loading the model', sampling: 'Sampling',
                 decoding: 'Decoding the video', saving: 'Saving the video', running: 'Working' };
@@ -638,9 +726,11 @@ async function vparams(fresh) {  // the form of the chosen model, filled with wh
     let x;
     if (f.type === 'text') x = el('textarea', { rows: 2, value: val, placeholder: f.placeholder });
     else if (f.type === 'select') { x = el('select', {}, ...['', ...f.options].map(o => el('option', { value: o, textContent: o || f.placeholder }))); x.value = val; }
+    else if (f.type === 'source') x = el('select', {});
     else x = el('input', { type: 'number', min: f.min, max: f.max, step: f.step, value: val, placeholder: f.placeholder });
     x.id = 'vf-' + f.key; x.className = 'vin'; x.onchange = vsave;
-    box.append(el('label', { class: f.type === 'text' ? 'wide' : '' }, f.label + (f.default === null ? ' (optional)' : ''), x, el('small', { textContent: f.help })));
+    box.append(el('label', { class: f.type === 'text' || f.type === 'source' ? 'wide' : '' }, f.label + (f.default === null ? ' (optional)' : ''), x,
+                  ...(f.type === 'source' ? sourceExtras(x, val, 'v') : []), el('small', { textContent: f.help })));
   }
   vbusy(false);
 }
@@ -678,7 +768,8 @@ function vshow(j) {  // one answer of the job API on screen
   if (j.state === 'done') {
     $('vout').textContent = '';
     $('vout').append(el('video', { src: j.result.url, controls: true, loop: true, playsInline: true, className: 'media' }),
-                     el('div', { class: 'muted', textContent: j.saved + ' · seed ' + j.seed }));
+                     el('div', { class: 'muted', textContent: j.saved + ' · seed ' + j.seed }),
+                     el('button', { class: 'plain', textContent: 'Continue this video', title: 'Use it as the source of the next video: it goes on from its last frame', onclick: () => useAsSource('v', j.result.url) }));
   }
 }
 function vtrack(id) {
@@ -755,9 +846,11 @@ async function iparams(fresh) {  // the form of the chosen model, filled with wh
     let x;
     if (f.type === 'text') x = el('textarea', { rows: 2, value: val, placeholder: f.placeholder });
     else if (f.type === 'select') { x = el('select', {}, ...['', ...f.options].map(o => el('option', { value: o, textContent: o || f.placeholder }))); x.value = val; }
+    else if (f.type === 'source') x = el('select', {});
     else x = el('input', { type: 'number', min: f.min, max: f.max, step: f.step, value: val, placeholder: f.placeholder });
     x.id = 'if-' + f.key; x.className = 'vin'; x.onchange = isave;
-    box.append(el('label', { class: f.type === 'text' ? 'wide' : '' }, f.label + (f.default === null ? ' (optional)' : ''), x, el('small', { textContent: f.help })));
+    box.append(el('label', { class: f.type === 'text' || f.type === 'source' ? 'wide' : '' }, f.label + (f.default === null ? ' (optional)' : ''), x,
+                  ...(f.type === 'source' ? sourceExtras(x, val, 'i') : []), el('small', { textContent: f.help })));
   }
   ibusy(false);
 }
@@ -795,7 +888,9 @@ function ishow(j) {  // one answer of the job API on screen
   if (j.state === 'done') {
     $('iout').textContent = '';
     $('iout').append(el('img', { src: j.result.url, alt: j.prompt, className: 'media' }),
-                     el('div', { class: 'muted', textContent: j.saved + ' · seed ' + j.seed }));
+                     el('div', { class: 'muted', textContent: j.saved + ' · seed ' + j.seed }),
+                     el('button', { class: 'plain', textContent: 'Change this image', title: 'Use it as the base of the next image', onclick: () => useAsSource('i', j.result.url) }),
+                     el('button', { class: 'plain', textContent: 'Make a video from it', title: 'Open the Video dashboard with it as the start of the video', onclick: () => useAsSource('v', j.result.url) }));
   }
 }
 function itrack(id) {
@@ -889,7 +984,7 @@ async function showGeneratedMedia(offset = 0, reset = true) {
   }
 }
 
-$('f').onsubmit = e => { e.preventDefault(); const t = box.value.trim(); if (!t || ctl) return; box.value = ''; ask(t); };
+$('f').onsubmit = e => { e.preventDefault(); const t = box.value.trim(); if ((!t && !attached.length) || ctl || uploading) return; box.value = ''; ask(t); };
 box.onkeydown = e => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) $('f').requestSubmit(); };
 $('stop').onclick = () => ctl && ctl.abort();
 $('chats').onclick = showChats;

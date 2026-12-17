@@ -533,6 +533,56 @@ class CachedTests(ModelsCase):
         self.assertEqual(len(calls), 1)
 
 
+class VisionTests(ModelsCase):
+    """Whether the chat model reads pictures: what llama-server says about it, and what its projector adds to the fit check."""
+
+    def listing(self, path, *items):
+        self.fake.router[f"GET {path}"] = (200, {"data": [{"id": i, **({"architecture": {"input_modalities": mods}} if mods is not None else {})} for i, mods in items]})
+
+    async def test_the_modalities_llama_server_reports_decide(self):
+        self.patch(self.m, "resolve_model", lambda: asyncio.sleep(0, "Org/M:Q4"))
+        for mods, want in ((["text", "image"], True), (["text"], False), (None, None)):
+            self.listing("/v1/models", ("org/m:q4", mods))  # the id is matched without regard to case
+            self.assertIs(await self.m.vision_support(), want, mods)
+
+    async def test_the_router_listing_is_the_second_place_to_look(self):
+        self.patch(self.m, "resolve_model", lambda: asyncio.sleep(0, "m"))
+        self.listing("/v1/models", ("m", None))
+        self.listing("/models", ("m", ["text", "image"]))
+        self.assertIs(await self.m.vision_support(), True)
+
+    async def test_when_nothing_is_known_it_is_none_never_an_error(self):
+        async def none(): raise RuntimeError("no model")
+        self.patch(self.m, "resolve_model", none)
+        self.assertIsNone(await self.m.vision_support())
+        self.patch(self.m, "resolve_model", lambda: asyncio.sleep(0, "m"))
+        self.fake.router["GET /v1/models"] = (500, "boom")
+        self.assertIsNone(await self.m.vision_support())
+        self.fake.down.add("llama")
+        self.assertIsNone(await self.m.vision_support())
+
+    def test_the_projector_a_repo_brings(self):
+        f = lambda *names: [{"path": n, "size": i + 1} for i, n in enumerate(names)]
+        self.assertIsNone(self.m.vision_projector(f("m-Q4.gguf")))
+        self.assertEqual(self.m.vision_projector(f("m-Q4.gguf", "mmproj-m-Q8_0.gguf", "mmproj-m-F16.gguf", "mmproj-m-F32.gguf"))["path"], "mmproj-m-F16.gguf")
+        self.assertEqual(self.m.vision_projector(f("mmproj-a-Q8_0.gguf", "mmproj-a-Q4_0.gguf"))["path"], "mmproj-a-Q4_0.gguf")  # no 16-bit one: the largest
+        self.assertIsNone(self.m.vision_projector(f("mmproj-notes.md")))
+        self.patch(self.m, "NO_VISION", True)
+        self.assertIsNone(self.m.vision_projector(f("mmproj-m-F16.gguf")))
+
+    async def test_the_projector_is_part_of_what_a_model_needs(self):
+        async def machine(): return {"gpu": {"name": "G", "total_mb": 8000, "used_mb": 0}, "usable_mb": 6976, "ram_avail_mb": 16000, "disk_free_mb": 100000,
+                                     "model_loaded": False, "others_mb": 0}
+        self.patch(self.m, "machine", machine)
+        self.fake.files = [("m-Q4_K_M.gguf", 4 * GB), ("m-mmproj-F16.gguf", GB)]
+        self.fake.blobs = {"m-Q4_K_M.gguf": tiny_gguf()}
+        with_projector = (await self.m.check_repo("o/r"))["quants"][0]
+        self.patch(self.m, "NO_VISION", True)
+        without = (await self.m.check_repo("o/r"))["quants"][0]
+        self.assertEqual((with_projector["vision_mb"], without["vision_mb"]), (round(GB / MB), 0))
+        self.assertAlmostEqual(with_projector["need_mb"] - without["need_mb"], GB / MB, delta=1)  # both are rounded
+
+
 class CheckRepoTests(ModelsCase):
     HW = {"gpu": {"name": "G", "total_mb": 8000, "used_mb": 0}, "usable_mb": 6976, "ram_avail_mb": 16000, "disk_free_mb": 100000,
           "model_loaded": False, "others_mb": 0}

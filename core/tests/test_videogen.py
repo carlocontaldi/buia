@@ -36,7 +36,7 @@ class FieldTests(unittest.TestCase):
         return [f["key"] for f in videogen.fields(engine, CAPS)]
 
     def test_each_engine_has_its_own_parameters(self):
-        self.assertEqual(self.keys("sd"), ["negative_prompt", "width", "height", "frames", "fps", "steps", "cfg_scale", "sampler", "flow_shift", "seed"])
+        self.assertEqual(self.keys("sd"), ["source", "frame", "join", "negative_prompt", "width", "height", "frames", "fps", "steps", "cfg_scale", "sampler", "flow_shift", "seed"])
         self.assertEqual(self.keys("cogvideo"), ["negative_prompt", "steps", "guidance", "seed"])
 
     def test_limits_come_from_the_caps(self):

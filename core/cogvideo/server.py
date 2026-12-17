@@ -1,4 +1,6 @@
-"""CogVideoX-2b behind the same small HTTP API the agent already uses for stable-diffusion.cpp's sd-server (only what the agent calls):
+"""CogVideoX-2b (text to video) and CogVideoX-5b-I2V (picture to video) behind the same small HTTP API the agent already uses for
+stable-diffusion.cpp's sd-server (only what the agent calls). A request with "init_image" (a base64 png of exactly 720x480) goes to the I2V
+model, one without goes to the 2b model; the agent decides which of the two the user chose.
   GET  /sdcpp/v1/capabilities            -> {"supported_modes": ["vid_gen"], "model": {"stem": "CogVideoX-2b"}}
   POST /sdcpp/v1/vid_gen                 -> 202 {"poll_url": "/sdcpp/v1/jobs/<id>"}   (409 while another job runs)
   GET  /sdcpp/v1/jobs/<id>               -> {"status": "running" | "completed" | "failed", "result": {..., "result_url": ...} | "error": "..."}
@@ -8,11 +10,14 @@
 Each job runs generate.py in a fresh process, so this server itself never touches the GPU and idles at no VRAM. No imports beyond the
 standard library on purpose: torch and diffusers are only loaded by the job.
 """
+import base64
+import binascii
 import json
 import os
 import re
 import secrets
 import shutil
+import struct
 import subprocess  # nosec B404
 import sys
 import tempfile
@@ -26,6 +31,8 @@ WIDTH, HEIGHT, FRAMES, FPS = 720, 480, 49, 8   # fixed by the model; same values
 MIN_STEPS, MAX_STEPS, DEFAULT_STEPS = 1, 50, 50
 MIN_GUIDANCE, MAX_GUIDANCE, DEFAULT_GUIDANCE = 1.0, 20.0, 6.0   # the default is the model card's value, same as generate.py
 MAX_NEGATIVE = 2000                            # characters
+MAX_IMAGE = 8 * 1024 * 1024                    # bytes of the decoded png (a 720x480 one is far smaller)
+PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
 JOB_ID_RE = re.compile(r"[0-9a-f]{32}")
 JOBS: dict[str, dict] = {}                     # id -> {"status", "result" | "error"}; only the newest few are kept
 JOB_FILES: dict[str, Path] = {}                # id -> finished video file in the temp folder; kept exactly as long as the job is
@@ -91,6 +98,25 @@ def read_progress(jid: str) -> dict | None:
     return p if isinstance(p, dict) else None
 
 
+def check_image(raw) -> str:
+    """"" when raw is a base64 png of exactly WIDTH x HEIGHT, else the reason it is not."""
+    too_big = f"init_image must be a base64 png of at most {MAX_IMAGE // 1024 // 1024} MB"
+    if not isinstance(raw, str) or len(raw) > MAX_IMAGE * 4 // 3 + 4:
+        return too_big
+    try:
+        data = base64.b64decode(raw, validate=True)
+    except (binascii.Error, ValueError):
+        return "init_image is not valid base64"
+    if len(data) > MAX_IMAGE:
+        return too_big
+    if len(data) < 24 or not data.startswith(PNG_MAGIC) or data[12:16] != b"IHDR":
+        return "init_image must be a png"
+    size = struct.unpack(">II", data[16:24])
+    if size != (WIDTH, HEIGHT):
+        return f"init_image must be {WIDTH}x{HEIGHT} ({size[0]}x{size[1]} was sent)"
+    return ""
+
+
 def check(req: dict) -> tuple[dict | None, str]:
     """Returns (job for generate.py, "") or (None, reason)."""
     prompt = req.get("prompt")
@@ -98,7 +124,7 @@ def check(req: dict) -> tuple[dict | None, str]:
         return None, "empty prompt"
     for key, want in (("width", WIDTH), ("height", HEIGHT), ("video_frames", FRAMES)):
         if req.get(key, want) != want:
-            return None, f"CogVideoX-2b makes {WIDTH}x{HEIGHT} videos of {FRAMES} frames only ({key} was {req[key]})"
+            return None, f"CogVideoX makes {WIDTH}x{HEIGHT} videos of {FRAMES} frames only ({key} was {req[key]})"
     if req.get("output_format", "webm") != "webm":
         return None, "output_format must be webm"
     sample_params = req.get("sample_params")
@@ -119,8 +145,13 @@ def check(req: dict) -> tuple[dict | None, str]:
     seed = req.get("seed", -1)
     if not isinstance(seed, int):
         return None, "seed must be an integer"
-    return {"prompt": prompt.strip(), "negative": negative.strip(), "guidance": float(guidance), "steps": steps,
-            "seed": seed if seed >= 0 else secrets.randbelow(2**32)}, ""
+    job = {"prompt": prompt.strip(), "negative": negative.strip(), "guidance": float(guidance), "steps": steps,
+           "seed": seed if seed >= 0 else secrets.randbelow(2**32)}
+    if req.get("init_image") is not None:
+        if why := check_image(req["init_image"]):
+            return None, why
+        job["image"] = req["init_image"]  # the I2V model starts from this picture; without one the job is text to video
+    return job, ""
 
 
 class Handler(BaseHTTPRequestHandler):

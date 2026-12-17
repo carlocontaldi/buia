@@ -22,19 +22,20 @@ from datetime import datetime
 from fnmatch import fnmatchcase
 from html.parser import HTMLParser
 from pathlib import Path
-from urllib.parse import urljoin
+from urllib.parse import unquote, urljoin
 from zoneinfo import ZoneInfo
 
 import auth
 import httpx
+import mediain
 import models
 import sdmodels
 import imagegen
 import videogen
-from fastapi import Depends, FastAPI, HTTPException, Query
+from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from starlette.background import BackgroundTask
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
@@ -476,11 +477,53 @@ POLL_LOST = 30  # seconds a server may stay silent (restart, hiccup) before a jo
 # CogVideoX-2b (cogvideo service, chosen in the Settings panel) has one fixed format; these must equal cogvideo/server.py. Steps: 50 is the model card's value.
 # Measured on the 8 GB laptop: about 200-250 s at 10 steps, so the 1-hour timeout leaves room for 50 steps.
 COG_FORMAT, COG_STEPS, COG_DEFAULT_STEPS, COG_TIMEOUT = (720, 480, 49), (10, 50), 50, 3600
+NO_PICTURE_MODEL = ("error: the video model in use makes video from text only. Select Wan 2.2 TI2V 5B or CogVideoX 5B I2V in Settings "
+                    "to start a video from a picture or continue one.")
+NEEDS_PICTURE_MODEL = ("error: the video model in use (CogVideoX 5B I2V) starts every video from a picture: give a source (a picture, or a video to continue). "
+                       "Select CogVideoX 2B or Wan in Settings to make video from text.")
 GENERATED = DATA / "buia" / "generated"  # images and videos made by the tools
 MEDIA_MIME = {"png": "image/png", "webp": "image/webp", "webm": "video/webm"}  # what the chat UI can show
 MEDIA_FORMATS = {"img_gen": ("png", "webp"), "vid_gen": ("webm",)}
 MEDIA_RE = re.compile(r"[0-9]{8}-[0-9]{6}-[a-z0-9-]+\.(?:png|webp|webm)")
 MEDIA_TOOLS = ("generate_image", "generate_video")  # tools whose result is shown in the chat
+INPUTS = DATA / "buia" / "inputs"  # pictures and clips the user attached or uploaded (see mediain.py); generated ones stay in GENERATED
+
+
+def source_name(raw: str) -> str:
+    """The file name inside whatever a tool argument or a form holds: the model may write buia/generated/NAME or /api/media/NAME."""
+    return str(raw or "").strip().rsplit("/", 1)[-1]
+
+
+def source_file(name: str) -> tuple[Path, str]:
+    """(path, extension) of a picture or clip in buia/inputs/ or buia/generated/. mediain.MediaError when the name is not one of ours or the file is gone."""
+    name = source_name(name)
+    if not mediain.NAME_RE.fullmatch(name):
+        raise mediain.MediaError(f"{name[:60]!r} is not the name of an attached or generated picture or video")
+    for root in (INPUTS, GENERATED):
+        try:
+            path = under(root, name, "no such file")
+        except HTTPException:
+            continue
+        if path.is_file():
+            return path, name.rsplit(".", 1)[1]
+    raise mediain.MediaError(f"{name} does not exist (any more)")
+
+
+def read_source(name: str) -> tuple[bytes, str]:
+    path, ext = source_file(name)
+    if path.stat().st_size > mediain.MAX_BYTES[mediain.TYPES[ext][0]]:
+        raise mediain.MediaError(f"{path.name} is too large to use")
+    return path.read_bytes(), ext
+
+
+def source_png(name: str, width: int, height: int, frame: str = "last") -> str:
+    """The base of an image or video job: the picture (or the first/last frame of the clip) as a base64 png of exactly width x height, scaled to fill it."""
+    raw, ext = read_source(name)
+    return base64.b64encode(mediain.frame_png(raw, ext, "first" if frame == "first" else "last", (width, height))).decode("ascii")
+
+
+def source_is_video(name: str) -> bool:
+    return mediain.TYPES[source_file(name)[1]][0] == "video"
 
 
 def _cancel_job(base: str, poll_url: str, kind: str, cog: bool) -> str:
@@ -503,11 +546,11 @@ def _cancel_job(base: str, poll_url: str, kind: str, cog: bool) -> str:
     return "restarted"
 
 
-def _sd_job(kind: str, body: dict, cog: bool = False, on_poll=None, stop=None) -> tuple[str, list]:
+def _sd_job(kind: str, body: dict, cog: bool = False, on_poll=None, stop=None, join_with: str = "") -> tuple[str, list]:
     """Run one job on sd-server (kind: img_gen or vid_gen), or on the cogvideo service (cog=True), which speaks the same API.
     Returns (text for the model, media entries for the chat UI). on_poll(job), when given, sees every answer of the server while it works
     (the Video panel's progress bar); stop(), when given, is asked after every poll and ends the job when it returns True (the Video
-    panel's Cancel button). The chat tools use neither."""
+    panel's Cancel button). The chat tools use neither. join_with: the name of an earlier clip the new video is joined after (continue this video)."""
     label = "video" if kind == "vid_gen" else "image"
     base = sdmodels.COG_URL if cog else SD_VIDEO_URL if kind == "vid_gen" else SD_URL
     timeout = COG_TIMEOUT if cog else VIDEO_TIMEOUT
@@ -567,6 +610,13 @@ def _sd_job(kind: str, body: dict, cog: bool = False, on_poll=None, stop=None) -
             slug = re.sub(r"[^a-z0-9]+", "-", body["prompt"].lower())[:40].strip("-") or label
             path = GENERATED / f"{datetime.now(TZ).strftime('%Y%m%d-%H%M%S')}-{slug}-{secrets.token_hex(8)}.{output_format}"
             path.write_bytes(raw)
+            if join_with:  # the new clip alone is kept when the join fails
+                try:
+                    first, first_ext = read_source(join_with)
+                    path.write_bytes(mediain.join_videos(first, first_ext, raw, output_format))
+                    detail += f"joined after {source_name(join_with)}, "
+                except mediain.MediaError as e:
+                    detail += f"NOT joined after {source_name(join_with)} ({e}), "
             out = f"saved {rel(path)} ({detail}{body['width']}x{body['height']}, {time.time() - t0:.0f} s)"
             mime = MEDIA_MIME[output_format]
             return out + ". It is already shown to the user in the chat: reply with one short sentence and no links.", \
@@ -581,17 +631,30 @@ def _sd_job(kind: str, body: dict, cog: bool = False, on_poll=None, stop=None) -
     return f"error: {label} job not finished after {timeout} s (the server may still be working on it)", []
 
 
-def generate_video(prompt: str, width: int = 256, height: int = 256, frames: int = 17, steps: int | None = None, seed: int = 42) -> str | tuple[str, list]:
+def generate_video(prompt: str, width: int = 256, height: int = 256, frames: int = 17, steps: int | None = None, seed: int = 42,
+                   source: str = "", frame: str = "last", join: bool = True) -> str | tuple[str, list]:
     prompt, width, height, frames, seed = prompt.strip(), int(width), int(height), int(frames), int(seed)
     if not prompt:
         return "error: empty prompt"
+    source = source_name(source)
+    if source and sdmodels.video_start_support() is False:
+        return NO_PICTURE_MODEL
+    if not source and sdmodels.video_needs_picture():
+        return NEEDS_PICTURE_MODEL
     if sdmodels.cog_active():  # CogVideoX makes one format only: width, height and frames are not used
         steps = COG_DEFAULT_STEPS if steps is None else int(steps)
         if not COG_STEPS[0] <= steps <= COG_STEPS[1]:
             return f"error: steps must be between {COG_STEPS[0]} and {COG_STEPS[1]}"
         w, h, n = COG_FORMAT
-        return _sd_job("vid_gen", {"prompt": prompt, "width": w, "height": h, "video_frames": n, "seed": seed,
-                                   "sample_params": {"sample_steps": steps}, "output_format": "webm"}, cog=True)
+        body, join_with = {"prompt": prompt, "width": w, "height": h, "video_frames": n, "seed": seed,
+                           "sample_params": {"sample_steps": steps}, "output_format": "webm"}, ""
+        if source:  # CogVideoX I2V: the picture, or the last frame of the clip, is the first frame; the new part can be joined after the clip
+            try:
+                body["init_image"] = source_png(source, w, h, frame)
+                join_with = source if join and frame != "first" and source_is_video(source) else ""
+            except mediain.MediaError as e:
+                return f"error: {e}"
+        return _sd_job("vid_gen", body, cog=True, join_with=join_with)
     steps = 10 if steps is None else int(steps)
     if not (128 <= width <= VIDEO_MAX_SIDE and 128 <= height <= VIDEO_MAX_SIDE and width % 16 == 0 and height % 16 == 0):
         return f"error: width and height must be multiples of 16 between 128 and {VIDEO_MAX_SIDE}"
@@ -601,10 +664,18 @@ def generate_video(prompt: str, width: int = 256, height: int = 256, frames: int
         return f"error: steps must be between 1 and {VIDEO_MAX_STEPS}"
     body = {"prompt": prompt, "width": width, "height": height, "video_frames": frames, "fps": 16, "seed": seed,
             "sample_params": {"sample_steps": steps}, "output_format": "webm"}
-    return _sd_job("vid_gen", body)
+    join_with = ""
+    if source:  # a picture is where the video starts; a clip is continued from its last frame (and, unless join is false, joined before the new part)
+        try:
+            body["init_image"] = source_png(source, width, height, frame)
+            join_with = source if join and frame != "first" and source_is_video(source) else ""
+        except mediain.MediaError as e:
+            return f"error: {e}"
+    return _sd_job("vid_gen", body, join_with=join_with)
 
 
-def generate_image(prompt: str, width: int = 512, height: int = 512, seed: int = -1) -> str | tuple[str, list]:
+def generate_image(prompt: str, width: int = 512, height: int = 512, seed: int = -1, source: str = "", strength: float = 0.75,
+                   frame: str = "last") -> str | tuple[str, list]:
     prompt, width, height, seed = prompt.strip(), int(width), int(height), int(seed)
     if not prompt:
         return "error: empty prompt"
@@ -612,6 +683,13 @@ def generate_image(prompt: str, width: int = 512, height: int = 512, seed: int =
         return f"error: width and height must be multiples of 16 between 256 and {IMAGE_MAX_SIDE}"
     # no steps / cfg here: distilled models need specific values, which belong in the sd server's own arguments (SD_ARGS)
     body = {"prompt": prompt, "width": width, "height": height, "seed": seed, "output_format": "png"}
+    if source_name(source):  # a picture (or a frame of a clip) is the base: strength 1 ignores it, a low one keeps most of it
+        if isinstance(strength, bool) or not 0.05 <= float(strength) <= 1:
+            return "error: strength must be between 0.05 and 1"
+        try:
+            body.update(init_image=source_png(source, width, height, frame), strength=float(strength))
+        except mediain.MediaError as e:
+            return f"error: {e}"
     return _sd_job("img_gen", body)
 
 
@@ -648,7 +726,7 @@ def video_view(job: dict) -> dict:
     return out
 
 
-def run_video_job(job: dict, engine: str, body: dict, kind: str = "vid_gen") -> None:  # kind img_gen: a job of the Image panel (engine "sd")
+def run_video_job(job: dict, engine: str, body: dict, kind: str = "vid_gen", join_with: str = "") -> None:  # kind img_gen: a job of the Image panel (engine "sd")
     try:
         log = videogen.LOG_NAME if kind == "vid_gen" else imagegen.LOG_NAME
         tail = None if engine == "cogvideo" else videogen.LogTail(SD_LOG_DIR / log)  # made before the job starts: only its output counts
@@ -674,7 +752,7 @@ def run_video_job(job: dict, engine: str, body: dict, kind: str = "vid_gen") -> 
             except Exception:  # progress is best-effort; do not interrupt a video for telemetry
                 LOGGER.debug("Video progress update failed", exc_info=True)
 
-        text, media = _sd_job(kind, body, cog=engine == "cogvideo", on_poll=on_poll, stop=lambda: job.get("cancel", False))
+        text, media = _sd_job(kind, body, cog=engine == "cogvideo", on_poll=on_poll, stop=lambda: job.get("cancel", False), join_with=join_with)
         with VIDEO_LOCK:
             job["finished"] = time.time()
             if media:
@@ -715,12 +793,16 @@ TOOLS = [
        "Saves a .webm in buia/generated/ and returns its path. It unloads the chat model while it runs, so the next reply may start slowly. "
        "Defaults 256x256, 17 frames, 10 steps; width/height are multiples of 16 up to 512, frames are 5, 9, 13, ... up to 33, steps up to 20. "
        "If the CogVideoX model is selected instead, it always makes 720x480 and 49 frames (6 s) and ignores width, height and frames; "
-       "steps are 10 to 50 (default 50), it takes many minutes, and the prompt must be English and under about 150 words.",
-       {"prompt": S, "width": I, "height": I, "frames": I, "steps": I, "seed": I}, ["prompt"]),
+       "steps are 10 to 50 (default 50), it takes many minutes, and the prompt must be English and under about 150 words. "
+       "source: the file name of an attached or generated picture to start the video from, or of a video to continue (its last frame is the start and the "
+       "new part is joined after it unless join is false); only some models can (Wan 2.2 TI2V, CogVideoX I2V); CogVideoX I2V cannot make a video without one.",
+       {"prompt": S, "width": I, "height": I, "frames": I, "steps": I, "seed": I, "source": S, "join": {"type": "boolean"}}, ["prompt"]),
     fn("generate_image", "Make an image from a text prompt with the local image model. Slow: seconds to minutes. "
        "Saves a .png in buia/generated/. It unloads the chat model while it runs, so the next reply may start slowly. "
-       "Defaults 512x512; width/height are multiples of 16 up to 768. Write the prompt in English: subject, setting, style, light.",
-       {"prompt": S, "width": I, "height": I, "seed": I}, ["prompt"]),
+       "Defaults 512x512; width/height are multiples of 16 up to 768. Write the prompt in English: subject, setting, style, light. "
+       "source: the file name of an attached or generated picture (or video: its last frame) to build on instead of starting from noise; "
+       "strength 0.05-1 (default 0.75) says how far the result may move away from it.",
+       {"prompt": S, "width": I, "height": I, "seed": I, "source": S, "strength": {"type": "number"}}, ["prompt"]),
 ]
 if WEB:
     TOOLS += [
@@ -791,8 +873,22 @@ TOOLS_CHARS = len(json.dumps(TOOLS))
 STUB = "[old tool output removed to save context; call the tool again if needed]"
 
 
+IMAGE_CHARS = 2400  # what one picture counts as in the prompt budget (about 800 tokens at 3 chars per token); vision models differ a lot, so this is a rough figure
+MAX_ATTACH = 4  # files on one message
+MAX_PICTURES = 8  # pictures one message may put in front of the model: an image is one, a video is a few frames
+LLM_VIDEO_FRAMES = 4  # frames of a video the model gets (fewer when the message has many files)
+LLM_IMAGE_SIDE = 768  # longest side, in pixels, of a picture sent to the model
+
+
+def content_chars(content) -> int:
+    """Characters one message content counts for: text as it is, every picture IMAGE_CHARS."""
+    if isinstance(content, list):
+        return sum(len(p.get("text") or "") if p.get("type") == "text" else IMAGE_CHARS for p in content)
+    return len(content or "")
+
+
 def prompt_chars(msgs: list) -> int:
-    return TOOLS_CHARS + sum(len(m.get("content") or "") + len(m.get("reasoning_content") or "")
+    return TOOLS_CHARS + sum(content_chars(m.get("content")) + len(m.get("reasoning_content") or "")
                              + (len(json.dumps(m["tool_calls"])) if "tool_calls" in m else 0) for m in msgs)
 
 
@@ -983,6 +1079,10 @@ def valid_chat(chat, cid: str) -> bool:
                 or "trace" in message and (not isinstance(message["trace"], list)
                                             or any(not isinstance(trace, dict) for trace in message["trace"]))):
             return False
+        if "attachments" in message and (not isinstance(message["attachments"], list)
+                                          or any(not isinstance(a, dict) or not isinstance(a.get("url"), str) or not mediain.NAME_RE.fullmatch(str(a.get("name")))
+                                                 for a in message["attachments"])):
+            return False
         if "media" in message and (not isinstance(message["media"], list)
                                     or any(not isinstance(media, dict) or not isinstance(media.get("url"), str)
                                            for media in message["media"])):
@@ -1037,6 +1137,10 @@ class IncompleteStreamError(RuntimeError):
     pass
 
 
+class VisionRefused(RuntimeError):
+    """llama-server says the model it runs cannot read the pictures of the request (no vision projector, or a text-only model)."""
+
+
 async def llm_stream(msgs, think: bool | None = None):
     """Yield ("reasoning", text) / ("delta", text) while tokens arrive, ("length", "") if the context
     filled up, then ("message", assistant_msg). Raises IncompleteStreamError if EOF arrives without a completion signal.
@@ -1050,7 +1154,10 @@ async def llm_stream(msgs, think: bool | None = None):
         async with client.stream("POST", "/v1/chat/completions",
                                  json=payload) as r:
             if r.status_code != 200:
-                raise httpx.HTTPError(f"HTTP {r.status_code}: {(await r.aread()).decode(errors='replace')[:300]}")
+                detail = (await r.aread()).decode(errors="replace")[:300]
+                if any(isinstance(m.get("content"), list) for m in msgs) and re.search(r"image|mmproj|multimodal|vision", detail, re.I):
+                    raise VisionRefused(detail)
+                raise httpx.HTTPError(f"HTTP {r.status_code}: {detail}")
             async for line in r.aiter_lines():
                 if not line.startswith("data:"):
                     continue
@@ -1094,11 +1201,38 @@ def sse(event: dict) -> str:
     return f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
 
 
-def history_for_model(chat_msgs: list) -> list:
-    """Chat messages as the model sees them. A turn that made an image or video is replayed with its tool call and result,
+def attachment_note(a: dict) -> str:
+    size = f"{a['width']}x{a['height']}" + (f", {a['duration']:.1f} s" if a.get("duration") else "") if a.get("width") else ""
+    return f"[attached {a['kind']} {a['name']}" + (f" ({size})" if size else "") + "]"
+
+
+def user_content(m: dict, pics: dict | None, blind: bool):
+    """What the model reads of a user message: its text; for a message with files also a line per file (the name is what generate_image and
+    generate_video take as source), then the pictures of the files in `pics` (name -> [(label, data URL)]) when they are shown."""
+    atts = m.get("attachments") or []
+    if not atts:
+        return m["content"]
+    text = "\n".join(([m["content"]] if m["content"] else []) + [attachment_note(a) for a in atts]
+                     + (["[this model cannot view pictures: you only know the file names above, so say so rather than guess what is in them]"] if blind else []))
+    shown = [(a["name"], label, url) for a in atts for label, url in (pics or {}).get(a["name"], [])]
+    if not shown:
+        return text
+    parts = [{"type": "text", "text": text}]
+    for name, label, url in shown:
+        if label:
+            parts.append({"type": "text", "text": label})
+        parts.append({"type": "image_url", "image_url": {"url": url}})
+    return parts
+
+
+def history_for_model(chat_msgs: list, pics: dict | None = None, blind: bool = False) -> list:
+    """Chat messages as the model sees them. Pictures (pics) are only put in front of the model for the newest message that has files:
+    older ones stay as their text lines, so the history does not grow by pictures and llama.cpp's cache of the prompt stays valid.
+    A turn that made an image or video is replayed with its tool call and result,
     not just the short reply: with bare replies ("Here is your picture.") in the history, the model copies them and
     answers the next request without calling the tool, so nothing is generated."""
     out, n = [], 0
+    newest = max((i for i, m in enumerate(chat_msgs) if m.get("attachments")), default=-1)
     for i, m in enumerate(chat_msgs):
         after = chat_msgs[i + 1] if i + 1 < len(chat_msgs) else {}
         if m.get("notice") or (m["role"] == "user" and after.get("notice")):  # a turn the model never answered: replaying the question alone would put two user turns in a row
@@ -1112,8 +1246,31 @@ def history_for_model(chat_msgs: list) -> list:
                 {"id": i, "type": "function", "function": {"name": t["tool"], "arguments": t["args"] if isinstance(t["args"], str) else json.dumps(t["args"])}}
                 for i, t in zip(ids, done)]})
             out += [{"role": "tool", "tool_call_id": i, "content": t["result"]} for i, t in zip(ids, done)]
-        out.append({"role": m["role"], "content": m["content"]})
+        out.append({"role": m["role"], "content": user_content(m, pics, blind) if i == newest else user_content(m, None, False)})
     return out
+
+
+def newest_attachments(chat_msgs: list) -> list:
+    """The files of the newest message that has any (the one whose pictures the model is shown)."""
+    return next((m["attachments"] for m in reversed(chat_msgs) if m.get("attachments")), [])
+
+
+def load_pixels(atts: list) -> dict:
+    """name -> [(label, data URL)] for the files of one message: an image is one picture, a video a few frames. Slow (ffmpeg): run it in a thread.
+    A file that cannot be read any more is left out and stays a name in the text."""
+    videos = sum(a["kind"] == "video" for a in atts)
+    per_video = max(1, min(LLM_VIDEO_FRAMES, (MAX_PICTURES - (len(atts) - videos)) // videos)) if videos else 0
+    pics = {}
+    for a in atts:
+        try:
+            raw, ext = read_source(a["name"])
+            shots = mediain.sample_jpegs(raw, ext, per_video or 1, LLM_IMAGE_SIDE)
+        except (mediain.MediaError, OSError):
+            continue
+        many = a["kind"] == "video"
+        pics[a["name"]] = [(f"[frame {i} of {len(shots)} of {a['name']}, at {sec:.1f} s]" if many else "", mediain.data_url(jpg, "image/jpeg"))
+                           for i, (sec, jpg) in enumerate(shots, 1)]
+    return pics
 
 
 def finish_job(cid: str, job: tuple, task: asyncio.Task) -> None:
@@ -1148,28 +1305,45 @@ async def run(chat: dict, think: bool | None = None, gpu_owner: str = ""):
     tainted = False
     try:
         yield sse({"type": "chat", "id": chat["id"], "title": chat["title"]})
-        history = history_for_model(chat["messages"][-MAX_HISTORY:])
-        while history and history[0]["role"] != "user":  # some chat templates reject a leading assistant turn
-            history.pop(0)
+        window = chat["messages"][-MAX_HISTORY:]
+        atts = newest_attachments(window)
+        sees = await models.vision_support() if atts else None  # True / False, or None when llama-server does not say (then it is tried)
+        pics = await asyncio.to_thread(load_pixels, atts) if atts and sees is not False else {}
+        tainted = bool(pics)  # what a picture says is not vetted either (see taints()): the memory files stay read-only for this message
+
+        def build_history(pics, blind):
+            history = history_for_model(window, pics or None, blind)
+            while history and history[0]["role"] != "user":  # some chat templates reject a leading assistant turn
+                history.pop(0)
+            return history
+        history = build_history(pics, bool(atts) and sees is False)
         msgs = [{"role": "system", "content": system_prompt()}] + history
         urls = urls_in(" ".join(m["content"] for m in chat["messages"] if m["role"] == "user"))  # web_fetch may open these, and what results list
         for _ in range(MAX_STEPS):
             fit_context(msgs)
             msg, sep, tsep, cut = None, "\n\n" if text else "", "\n\n" if thought else "", False
-            async with aclosing(llm_stream(msgs, think)) as stream:  # closing it aborts the upstream request
-                async for kind, val in stream:
-                    if kind == "delta":
-                        val, sep = sep + val, ""
-                        text += val
-                        yield sse({"type": "delta", "text": val})
-                    elif kind == "reasoning":
-                        val, tsep = tsep + val, ""
-                        thought += val
-                        yield sse({"type": "reasoning", "text": val})
-                    elif kind == "length":
-                        cut = True
-                    else:
-                        msg = val
+            try:
+                async with aclosing(llm_stream(msgs, think)) as stream:  # closing it aborts the upstream request
+                    async for kind, val in stream:
+                        if kind == "delta":
+                            val, sep = sep + val, ""
+                            text += val
+                            yield sse({"type": "delta", "text": val})
+                        elif kind == "reasoning":
+                            val, tsep = tsep + val, ""
+                            thought += val
+                            yield sse({"type": "reasoning", "text": val})
+                        elif kind == "length":
+                            cut = True
+                        else:
+                            msg = val
+            except VisionRefused:  # the model cannot read pictures: go on with the file names only (it is told so), once
+                if not pics:
+                    raise
+                LOGGER.info("The model refused pictures; continuing with file names only")
+                pics, tainted = {}, False
+                msgs[1:1 + len(history)] = history = build_history({}, True)
+                continue
             if cut:  # generation stopped because the context window is full
                 note = ("\n\n" if text else "") + "[cut off: the context window is full. Start a new chat or ask for less.]"
                 text += note
@@ -1256,6 +1430,7 @@ app.include_router(sdmodels.router)
 class Ask(BaseModel):
     message: str
     chat_id: str | None = None
+    attachments: list[str] = Field(default_factory=list, max_length=MAX_ATTACH)  # names of files in buia/inputs/ or buia/generated/ (see /api/inputs)
     think: bool | None = None  # None: leave the model's own default
 
 
@@ -1327,6 +1502,8 @@ class VideoAsk(BaseModel):
 
 VIDEO_NOTES = {
     "cogvideo": f"The model fixes the format: {COG_FORMAT[0]}x{COG_FORMAT[1]}, {COG_FORMAT[2]} frames at 8 fps (6 s). English prompts, up to 226 tokens.",
+    "cogvideo-i2v": f"The model fixes the format: {COG_FORMAT[0]}x{COG_FORMAT[1]}, {COG_FORMAT[2]} frames at 8 fps (6 s). English prompts, up to 226 tokens. "
+                    "Every video starts from a picture: choose one (or a video to continue) in Start from.",
     "sd": f"Size, frames and steps stop at what was measured on the 8 GB GPU ({VIDEO_MAX_SIDE}x{VIDEO_MAX_SIDE}, {VIDEO_MAX_FRAMES} frames, "
           f"{VIDEO_MAX_STEPS} steps). An empty optional field keeps what the model was started with."}
 
@@ -1334,15 +1511,16 @@ VIDEO_NOTES = {
 @app.get("/api/video/params")
 def video_params(model: str = ""):
     """The form of one model: its engine and the parameters it takes (the defaults are what generate_video uses)."""
-    engine, args = video_engine(), ""
+    engine, args, start = video_engine(), "", sdmodels.video_needs_picture()
     if model:
         p = sdmodels.preset(model)
         if p["kind"] != "video":
             raise HTTPException(404, "not a video model")
-        engine, args = ("cogvideo" if p.get("engine") == "cogvideo" else "sd"), p.get("args", "")
+        engine, args, start = ("cogvideo" if p.get("engine") == "cogvideo" else "sd"), p.get("args", ""), bool(p.get("needs_picture"))
     hints = {k: v for k, v in (("cfg_scale", sdmodels.arg_value(args, "--cfg-scale")), ("sampler", sdmodels.arg_value(args, "--sampling-method")),
                                ("flow_shift", sdmodels.arg_value(args, "--flow-shift"))) if v}
-    return {"engine": engine, "note": VIDEO_NOTES[engine], "fields": videogen.fields(engine, VIDEO_CAPS, hints)}
+    return {"engine": engine, "note": VIDEO_NOTES[engine + "-i2v" if engine == "cogvideo" and start else engine],
+            "fields": videogen.fields(engine, VIDEO_CAPS, hints, start)}
 
 
 @app.post("/api/video/jobs")
@@ -1354,8 +1532,20 @@ def video_start(body: VideoAsk):
             raise HTTPException(409, "that model is not in use: choose Use for it in the list and wait for the video server to restart")
     try:
         job_body = videogen.build_body(engine, body.values, VIDEO_CAPS)
+        source = videogen.source_request(body.values) if engine == "sd" or sdmodels.video_needs_picture() else None  # CogVideoX 2B has no source field: whatever the client sent is not read
     except videogen.BadValue as e:
         raise HTTPException(400, str(e)) from None
+    join_with = ""
+    if not source and sdmodels.video_needs_picture():
+        raise HTTPException(400, NEEDS_PICTURE_MODEL.removeprefix("error: "))
+    if source:
+        if sdmodels.video_start_support() is False:
+            raise HTTPException(400, NO_PICTURE_MODEL.removeprefix("error: "))
+        try:  # before the GPU is reserved: a missing or unreadable file must not hold it
+            job_body["init_image"] = source_png(source["name"], job_body["width"], job_body["height"], source["frame"])
+            join_with = source["name"] if source["join"] and source_is_video(source["name"]) else ""
+        except mediain.MediaError as e:
+            raise HTTPException(400, str(e)) from None
     if JOBS or video_busy():  # retain protection for existing jobs not represented by the reservation
         raise HTTPException(409, "an image or video is already being generated; wait for it to finish")
     owner = "video:" + secrets.token_hex(8)
@@ -1373,7 +1563,7 @@ def video_start(body: VideoAsk):
             for old in list(VIDEO_JOBS)[:-VIDEO_KEEP]:
                 del VIDEO_JOBS[old]
             view = video_view(job)
-        threading.Thread(target=run_video_job, args=(job, engine, job_body), daemon=True).start()
+        threading.Thread(target=run_video_job, args=(job, engine, job_body, "vid_gen", join_with), daemon=True).start()
         return view
     except Exception:
         with VIDEO_LOCK:
@@ -1441,8 +1631,14 @@ def image_start(body: ImageAsk):
             raise HTTPException(409, "that model is not in use: choose Use for it in the list and wait for the image server to restart")
     try:
         job_body = imagegen.build_body(body.values, IMAGE_CAPS)
+        source = imagegen.source_request(body.values, IMAGE_CAPS)
     except videogen.BadValue as e:
         raise HTTPException(400, str(e)) from None
+    if source:  # before the GPU is reserved: a missing or unreadable file must not hold it
+        try:
+            job_body.update(init_image=source_png(source["name"], job_body["width"], job_body["height"], source["frame"]), strength=source["strength"])
+        except mediain.MediaError as e:
+            raise HTTPException(400, str(e)) from None
     if JOBS or video_busy():  # retain protection for existing jobs not represented by the reservation
         raise HTTPException(409, "an image or video is already being generated; wait for it to finish")
     owner = "image:" + secrets.token_hex(8)
@@ -1507,6 +1703,67 @@ def get_media(name: str):
     return FileResponse(p)
 
 
+def attachment_entry(name: str) -> dict:
+    """What a chat message stores about one attached file. HTTP 404 for a file that is not there, 400 for one that cannot be read."""
+    try:
+        path, ext = source_file(name)
+        raw, ext = read_source(name)
+        _, info = mediain.describe(raw)
+    except mediain.MediaError as e:
+        raise HTTPException(404 if "does not exist" in str(e) else 400, str(e)) from None
+    kind, mime, _ = mediain.TYPES[ext]
+    return {"name": path.name, "kind": kind, "mime": mime, "url": ("/api/inputs/" if path.parent == INPUTS else "/api/media/") + path.name,
+            "width": info["width"], "height": info["height"], **({"duration": round(info["duration"], 2)} if info["duration"] else {})}
+
+
+@app.post("/api/inputs")
+async def upload_input(request: Request):
+    """Stores one picture or video (the raw request body; its name in the X-Filename header, only used to name the file) and returns its entry."""
+    limit = max(mediain.MAX_BYTES.values())
+    declared = request.headers.get("content-length", "")
+    if declared.isdigit() and int(declared) > limit:
+        raise HTTPException(413, f"a file can be at most {limit // 1_000_000} MB")
+    chunks, total = [], 0
+    async for chunk in request.stream():
+        total += len(chunk)
+        if total > limit:
+            raise HTTPException(413, f"a file can be at most {limit // 1_000_000} MB")
+        chunks.append(chunk)
+    raw = b"".join(chunks)
+    try:
+        ext, info = await asyncio.to_thread(mediain.describe, raw)
+    except mediain.MediaError as e:
+        raise HTTPException(400, str(e)) from None
+    label = re.sub(r"[^a-z0-9]+", "-", unquote(request.headers.get("x-filename", "")).rsplit(".", 1)[0].lower())[:40].strip("-") or mediain.TYPES[ext][0]
+    name = f"{datetime.now(TZ).strftime('%Y%m%d-%H%M%S')}-{label}-{secrets.token_hex(8)}.{ext}"
+    INPUTS.mkdir(parents=True, exist_ok=True)
+    under(INPUTS, name, "no such file").write_bytes(raw)
+    return attachment_entry(name)
+
+
+@app.get("/api/inputs/{name}")
+def get_input(name: str):
+    if not mediain.NAME_RE.fullmatch(name):
+        raise HTTPException(404, "no such file")
+    p = under(INPUTS, name, "no such file")
+    if not p.is_file():
+        raise HTTPException(404, "no such file")
+    return FileResponse(p, media_type=mediain.TYPES[name.rsplit(".", 1)[1]][1])
+
+
+@app.get("/api/sources")
+def list_sources(kind: str = Query("", pattern="^(image|video)?$"), limit: int = Query(40, ge=1, le=100)):
+    """The newest pictures and videos that can be a source: uploads and generated ones, for the pickers of the panels."""
+    found = []
+    for root, base in ((INPUTS, "/api/inputs/"), (GENERATED, "/api/media/")):
+        if root.is_dir():
+            found += [(p.stat().st_mtime, p, base) for p in root.iterdir() if p.is_file() and mediain.NAME_RE.fullmatch(p.name)
+                      and (not kind or mediain.TYPES[p.suffix[1:]][0] == kind)]
+    found.sort(key=lambda t: t[0], reverse=True)
+    return {"sources": [{"name": p.name, "url": base + p.name, "kind": mediain.TYPES[p.suffix[1:]][0], "mime": mediain.TYPES[p.suffix[1:]][1],
+                         "origin": "upload" if base == "/api/inputs/" else "generated"} for _, p, base in found[:limit]]}
+
+
 def chat_media_references() -> tuple[set[str], bool, bool]:
     refs, unreadable, busy = set(), False, bool(ACTIVE_CHATS or JOBS) or video_busy()
     if not CHATS.is_dir():
@@ -1527,6 +1784,10 @@ def chat_media_references() -> tuple[set[str], bool, bool]:
                 continue
             busy = busy or any(isinstance(message.get(key), dict) and message[key].get("boot") == BOOT
                                for key in ("pending", "in_progress"))
+            for attached in message.get("attachments") or []:  # a generated file used as input is still referenced by the chat
+                name = str(attached.get("name", "")) if isinstance(attached, dict) else ""
+                if MEDIA_RE.fullmatch(name):
+                    refs.add(name)
             media_items = message.get("media")
             if not isinstance(media_items, list):
                 if media_items:
@@ -1576,9 +1837,12 @@ def delete_media(name: str):
 @app.post("/api/chat")
 def chat_turn(body: Ask):
     text = body.message.strip()
-    if not text:
+    atts = [attachment_entry(n) for n in dict.fromkeys(source_name(n) for n in body.attachments)]  # in order, each file once; 400/404 for one that is not usable
+    if not text and not atts:
         raise HTTPException(400, "empty message")
-    max_message_chars = max(1, PROMPT_BUDGET - MEMORY_MAX_CHARS - len(BASE_PROMPT) - len(WEB_PROMPT) - TOOLS_CHARS)
+    videos = sum(a["kind"] == "video" for a in atts)
+    pictures = len(atts) - videos + (videos * max(1, min(LLM_VIDEO_FRAMES, (MAX_PICTURES - (len(atts) - videos)) // videos)) if videos else 0)
+    max_message_chars = max(1, PROMPT_BUDGET - MEMORY_MAX_CHARS - len(BASE_PROMPT) - len(WEB_PROMPT) - TOOLS_CHARS - pictures * IMAGE_CHARS)
     if len(text) > max_message_chars:
         raise HTTPException(413, f"message is too long to fit the model context (maximum {max_message_chars:,} characters)")
     if JOBS or video_busy():
@@ -1601,8 +1865,8 @@ def chat_turn(body: Ask):
             raise HTTPException(409, "GPU work is already in progress; wait for it to finish")
         ACTIVE_CHATS.add(chat["id"])
     try:
-        chat["title"] = chat["title"] or " ".join(text.split())[:60]
-        chat["messages"].append({"role": "user", "content": text, "in_progress": {"boot": BOOT}})
+        chat["title"] = chat["title"] or " ".join(text.split())[:60] or f"({atts[0]['kind']})"
+        chat["messages"].append({"role": "user", "content": text, **({"attachments": atts} if atts else {}), "in_progress": {"boot": BOOT}})
         save_chat(chat)  # make the accepted user turn durable before starting inference
         return StreamingResponse(run(chat, body.think, gpu_owner), media_type="text/event-stream",
                                  background=BackgroundTask(release_unstarted_chat, chat["id"], gpu_owner),
