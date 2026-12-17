@@ -20,8 +20,8 @@ import sys
 import tempfile
 from pathlib import Path
 
-MODEL = Path(os.getenv("COG_MODEL_DIR", "/models/CogVideoX-2b"))  # the folder the Settings panel downloads (sdmodels/CogVideoX-2b)
-I2V_MODEL = Path(os.getenv("COG_I2V_MODEL_DIR", "/models/CogVideoX-5b-I2V"))  # same for the picture-to-video model (sdmodels/CogVideoX-5b-I2V)
+MODEL = Path("/models/CogVideoX-2b")  # the folder the Settings panel downloads (sdmodels/CogVideoX-2b)
+I2V_MODEL = Path("/models/CogVideoX-5b-I2V")  # same for the picture-to-video model (sdmodels/CogVideoX-5b-I2V)
 WIDTH, HEIGHT, FRAMES, FPS, GUIDANCE = 720, 480, 49, 8, 6.0      # model card values
 MAX_TOKENS = 226
 
