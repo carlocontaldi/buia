@@ -39,6 +39,40 @@ def b64(raw):
     return base64.b64encode(raw).decode("ascii")
 
 
+class UnidentifiedImageError(OSError):
+    pass
+
+
+class FakePicture:
+    format = "PNG"
+
+    def __init__(self, size, mode="RGBA"):
+        self.size, self.mode = size, mode
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def load(self):
+        pass
+
+    def convert(self, mode):
+        return FakePicture(self.size, mode)
+
+
+def open_picture(file):
+    raw = file.read()
+    if not raw.startswith(b"\x89PNG\r\n\x1a\n"):
+        raise UnidentifiedImageError("cannot identify image file")
+    return FakePicture(struct.unpack(">II", raw[16:24]))  # width and height, from the header
+
+
+# Pillow comes with diffusers, so only the cogvideo image has it: this stands in for what load_image uses of it.
+FAKE_PIL = types.SimpleNamespace(Image=types.SimpleNamespace(open=open_picture), UnidentifiedImageError=UnidentifiedImageError)
+
+
 class FakeGenerate:
     """Stands in for subprocess.Popen(["python", "generate.py", "<job.json>"]): wait() writes the video the job asks for, or an error.
     While it waits on the gate, terminate() ends it like SIGTERM would: return code -15 and no video."""
@@ -218,7 +252,7 @@ class PictureTests(unittest.TestCase):
 
 
 class GenerateTests(unittest.TestCase):
-    """generate.py without torch or diffusers: which model a job uses and what it is given."""
+    """generate.py without torch, diffusers or Pillow: which model a job uses and what it is given."""
 
     def run_job(self, job, have=("CogVideoX-2b", "CogVideoX-5b-I2V")):
         calls = {}
@@ -229,7 +263,7 @@ class GenerateTests(unittest.TestCase):
                 (models / name / "model_index.json").write_text("{}", encoding="utf-8")
             out = Path(d) / ("a" * 32 + ".webm")
             fake_torch = types.SimpleNamespace(cuda=types.SimpleNamespace(is_available=lambda: False))
-            with patch.object(generate.tempfile, "gettempdir", return_value=d), patch.dict(sys.modules, {"torch": fake_torch}), \
+            with patch.object(generate.tempfile, "gettempdir", return_value=d), patch.dict(sys.modules, {"torch": fake_torch, "PIL": FAKE_PIL}), \
                     patch.object(generate, "MODEL", models / "CogVideoX-2b"), patch.object(generate, "I2V_MODEL", models / "CogVideoX-5b-I2V"), \
                     patch.object(generate, "embed", lambda *a: calls.__setitem__("embed", a) or ("pos", "neg")), \
                     patch.object(generate, "render", lambda *a: calls.__setitem__("render", a) or "frames"), \
