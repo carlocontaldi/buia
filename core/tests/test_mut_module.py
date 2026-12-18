@@ -120,7 +120,7 @@ class CopyTests(unittest.TestCase):
     def test_the_scratch_copy_leaves_out_virtual_environments_caches_and_runtime_folders(self):
         repo = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, repo, True)
-        for name in ("core/agent", "myenv/lib", ".git", "core/__pycache__", "sdmodels", "memory"):
+        for name in ("core/agent", "myenv/lib", ".git", "core/__pycache__", "sdmodels", "memory", "inputs"):
             (repo / name).mkdir(parents=True)
             (repo / name / "f.txt").write_text("x", encoding="utf-8")
         (repo / "myenv" / "pyvenv.cfg").write_text("home = /usr", encoding="utf-8")
@@ -239,6 +239,34 @@ class RunTests(unittest.TestCase):
         allowed = self.run_tool("core/agent/calc.py", "test_calc.py", "--allow-skips")
         self.assertNotIn("must pass", allowed.stderr)
 
+    def test_with_jobs_every_control_runs_at_once_and_a_test_that_fails_under_load_stops_the_run(self):
+        # the test passes alone and fails when another copy is inside it at the same time (as a test that needs the CPU does)
+        busy = self.repo / "busy.lock"
+        self.write_tests("import os\nimport time\nimport unittest\n\n\nclass T(unittest.TestCase):\n    def test_alone(self):\n"
+                         f"        fd = os.open({str(busy)!r}, os.O_CREAT | os.O_EXCL)\n        time.sleep(2)\n        os.close(fd)\n"
+                         f"        os.unlink({str(busy)!r})\n")
+        alone = self.run_tool("core/agent/calc.py", "test_calc.py", "--limit", "1", "--out", "one.json", "--jobs", "1")
+        self.assertEqual(alone.returncode, 0, alone.stderr)
+        self.assertFalse(busy.exists())
+        loaded = self.run_tool("core/agent/calc.py", "test_calc.py", "--limit", "1", "--out", "two.json", "--jobs", "2")
+        self.assertNotEqual(loaded.returncode, 0, loaded.stdout)
+        self.assertIn("must pass", loaded.stderr)
+        self.assertIn("fewer --jobs", loaded.stderr)
+        controls = [line for line in loaded.stdout.splitlines() if line.startswith("control run")]
+        self.assertEqual(sorted(line.split(":")[1].split(",")[0].strip() for line in controls), ["killed", "survived"], controls)
+        self.assertFalse((self.repo / "two.json").exists(), "no mutant is run after a failed control")
+
+    def test_a_control_that_fails_in_any_copy_stops_the_run_not_just_the_first(self):
+        self.write_tests("import unittest\nfrom pathlib import Path\n\n\nclass T(unittest.TestCase):\n    def test_not_in_the_last_copy(self):\n"
+                         "        self.assertNotIn('job2', Path(__file__).as_posix())\n")
+        three = self.run_tool("core/agent/calc.py", "test_calc.py", "--limit", "1", "--out", "r.json", "--jobs", "3")
+        self.assertNotEqual(three.returncode, 0, three.stdout)
+        self.assertIn("must pass", three.stderr)
+        self.assertEqual([line.split(":")[1].split(",")[0].strip() for line in three.stdout.splitlines() if line.startswith("control run")],
+                         ["survived", "survived", "killed"], three.stdout)
+        self.assertFalse((self.repo / "r.json").exists())
+        self.assertNotIn("fewer --jobs", self.run_tool("core/agent/calc.py", "test_calc.py", "--jobs", "1").stderr)
+
     def test_a_test_file_without_tests_is_refused_as_a_control(self):
         self.write_tests("import unittest\n")
         empty = self.run_tool("core/agent/calc.py", "test_calc.py", "--out", "r.json")
@@ -340,6 +368,24 @@ class TimeoutRetryTests(unittest.TestCase):
         self.assertTrue(self.alone and all(self.alone), "the second run of a mutant overlapped another run")
         self.assertEqual(len(self.progress), 1, "a first timeout is not announced, only the final result")
         self.assertTrue(self.progress[0].endswith("Mult -> Add: timeout"), self.progress)
+
+    def test_the_timeout_of_a_mutant_is_three_times_the_slowest_control_plus_ten(self):
+        seconds, timeouts = {"job0": 1.0, "job1": 4.0, "job2": 2.0}, []
+
+        def fake(core, names, timeout):
+            if (Path(core) / "agent" / "calc.py").read_text(encoding="utf-8") == CALC:
+                return "survived", 3, 0, seconds[Path(core).parent.name]
+            timeouts.append(timeout)
+            return "killed", 3, 0, 0.1
+
+        sources = {"core/agent/calc.py": self.repo / "core" / "agent" / "calc.py"}
+        mutants = mut.enumerate_mutants(ast.parse(CALC))
+        for given in (None, 7.0):
+            timeouts.clear()
+            args = argparse.Namespace(jobs=3, timeout=given, allow_skips=False)
+            with patch.object(mut, "ROOT", self.repo), patch.object(mut, "run_tests", fake), contextlib.redirect_stdout(io.StringIO()):
+                mut.run_all(args, ["test_calc"], "core/agent/calc.py", sources, mutants, None)
+            self.assertEqual(set(timeouts), {22.0 if given is None else 7.0})
 
     def test_one_job_runs_alone_already_and_a_timeout_is_final(self):
         found, total = self.run_it(jobs=1)

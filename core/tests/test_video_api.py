@@ -142,6 +142,10 @@ class VideoApiTests(unittest.TestCase):
         agent.ACTIVE_CHATS.clear()
         with agent.GPU_LOCK:
             agent.GPU_OWNER = None
+        for t in threading.enumerate():  # a job thread that outlives its test polls the Fake of the tests after it
+            if "run_video_job" in t.name:
+                t.join(5)
+                self.assertFalse(t.is_alive(), f"{self.id()} left a video job thread running")
 
     def record(self, seconds):
         with agent.VIDEO_LOCK:
@@ -619,7 +623,7 @@ class VideoApiTests(unittest.TestCase):
 
     def wait_polled(self):
         for _ in range(400):
-            if Fake.polls:
+            if Fake.posted and Fake.polls:  # posted: this test's own job reached the server, so the poll is its own too
                 return
             threading.Event().wait(0.02)
         self.fail("the job never polled the server")
@@ -717,7 +721,9 @@ class VideoApiTests(unittest.TestCase):
         jobs = list(agent.VIDEO_JOBS.values())
         self.assertEqual([(j["state"], j["phase"], j["error"]) for j in jobs], [("error", "error", "video worker could not be started")])
         self.assertIsNone(agent.GPU_OWNER)
-        self.assertEqual(self.start().status_code, 200)  # nothing is left blocking the next video
+        r = self.start()
+        self.assertEqual(r.status_code, 200)  # nothing is left blocking the next video
+        self.finish(r.json()["id"])  # its worker thread must end here: a leftover one would poll the Fake of the next tests
 
     def test_only_the_newest_jobs_are_kept_and_listed_newest_first(self):
         ids = []

@@ -4,8 +4,9 @@ Run it from anywhere inside the repo, in an environment that has the agent's req
 A mutant is KILLED when a test fails or errors, TIMEOUT when the tests hang (counted as killed; a mutant that times out while
 --jobs run in parallel is tried once more alone, because a loaded machine can be slow), SURVIVED when every test
 still passes: that is a line the tests do not pin down (or an equivalent change, such as a timeout value).
-The unmutated copy runs first and must pass with at least one test run and none skipped (--allow-skips for the tests that
-skip on your OS), otherwise a missing package would make every mutant "survive".
+The unmutated copies run first, all at once (with --jobs N that is N copies, as many as will run the mutants) and every one
+must pass with at least one test run and none skipped (--allow-skips for the tests that skip on your OS): a missing package
+would make every mutant "survive", and a test that only fails under that load would make every mutant "killed".
 Options:
   --lines A-B       only mutate lines A to B          --limit N       stop after N mutants
   --covered FILE    coverage.py JSON (`coverage json`) or a JSON list of line numbers: skip lines no test runs
@@ -32,7 +33,7 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-SKIP_FOLDERS = {".git", "__pycache__", "node_modules", "sdcpp", "sdmodels", "chats", "generated", "memory"}
+SKIP_FOLDERS = {".git", "__pycache__", "node_modules", "sdcpp", "sdmodels", "chats", "generated", "memory", "inputs"}
 SAVE_EVERY = 25
 
 CMP = {ast.Eq: ast.NotEq, ast.NotEq: ast.Eq, ast.Lt: ast.GtE, ast.LtE: ast.Gt, ast.Gt: ast.LtE, ast.GtE: ast.Lt,
@@ -168,6 +169,22 @@ def run_tests(core, names, timeout):
     return ("survived" if done.returncode == 0 else "killed"), ran, skipped, time.time() - start
 
 
+def run_controls(copies, names):
+    """The unmutated copies run at the same time: (status, tests run, skipped, seconds) of each. With --jobs N the mutants run N at a
+    time, so the control does too, and a test that only fails under that load stops the run here instead of counting as a kill."""
+    found = [("error", 0, 0, 0.0)] * len(copies)
+
+    def one(n):
+        found[n] = run_tests(os.path.join(copies[n], "core"), names, 3600)
+
+    threads = [threading.Thread(target=one, args=(n,)) for n in range(len(copies))]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    return found
+
+
 def driver(names):
     """Inside the scratch copy: run the named test modules, stop at the first failure, print `DRIVER <ran> <skipped>`."""
     sys.path.insert(0, "tests")
@@ -250,13 +267,16 @@ def run_all(args, names, target_rel, sources, mutants, out):
             dest = os.path.join(scratch, f"job{n}")
             copy_repo(dest)
             copies.append(dest)
-        control_core = os.path.join(copies[0], "core")
-        status, ran, skipped, seconds = run_tests(control_core, names, 3600)
-        print(f"control run: {status}, {ran} tests, {skipped} skipped, {seconds:.1f} s")
-        if status != "survived" or ran == 0 or (skipped and not args.allow_skips):
+        controls = run_controls(copies, names)
+        for n, (status, ran, skipped, seconds) in enumerate(controls):
+            label = f" {n + 1}/{len(controls)}" if len(controls) > 1 else ""
+            print(f"control run{label}: {status}, {ran} tests, {skipped} skipped, {seconds:.1f} s")
+        if any(status != "survived" or ran == 0 or (skipped and not args.allow_skips) for status, ran, skipped, _ in controls):
             sys.exit("the unmutated copy must pass with at least one test run and none skipped (--allow-skips); "
-                     "install the agent requirements (fastapi, httpx) and check the test names")
-        timeout = args.timeout or 3 * seconds + 10
+                     "install the agent requirements (fastapi, httpx) and check the test names"
+                     + ("; with --jobs, the copies run at once, so a test that fails only under that load has to be fixed "
+                        "(or use fewer --jobs) before the mutants can be judged" if len(controls) > 1 else ""))
+        timeout = args.timeout or 3 * max(c[3] for c in controls) + 10  # the slowest copy: the mutants run under the same load
 
         todo = queue.Queue()
         for m in mutants:
