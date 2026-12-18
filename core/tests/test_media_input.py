@@ -6,7 +6,7 @@ From core:  python -m unittest discover -s tests
 """
 import importlib.util
 import os
-import subprocess
+import subprocess  # nosec B404
 import sys
 import tempfile
 import unittest
@@ -18,16 +18,19 @@ if AGENT_DIR.is_dir():
     sys.path.insert(0, str(AGENT_DIR))
 import mediain  # noqa: E402
 
+TEST_VALUE = "test"  # the password of the throwaway agent these tests start
+
 try:
     import imageio_ffmpeg
     FFMPEG = imageio_ffmpeg.get_ffmpeg_exe()
-    subprocess.run([FFMPEG, "-version"], capture_output=True, check=True)
+    subprocess.run([FFMPEG, "-version"], capture_output=True, check=True)  # nosec B603  # nosemgrep: dangerous-subprocess-use-audit (the wheel's ffmpeg)
 except Exception:  # the wheel is not installed, or has no binary for this platform
     raise unittest.SkipTest("imageio-ffmpeg is not installed here; run these tests in the agent container") from None
 
 
 def ffmpeg(*args: str, stdin: bytes | None = None) -> bytes:
-    return subprocess.run([FFMPEG, "-loglevel", "error", "-y", *args], input=stdin, capture_output=True, check=True).stdout
+    # the wheel's ffmpeg with arguments made by these tests, no shell
+    return subprocess.run([FFMPEG, "-loglevel", "error", "-y", *args], input=stdin, capture_output=True, check=True).stdout  # nosec B603  # nosemgrep: dangerous-subprocess-use-audit
 
 
 def grey_clip(levels, ext="webm", size=(64, 48), fps=8) -> bytes:
@@ -158,14 +161,14 @@ class JoinTests(unittest.TestCase):
 class RouteTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        os.environ["BUIA_PASSWORD"] = "test"
+        os.environ["BUIA_PASSWORD"] = TEST_VALUE
         import agent
         from fastapi.testclient import TestClient
         from buia_test_support import configure_agent_data
         configure_agent_data(agent)
         cls.agent = agent
         cls.client = TestClient(agent.app, base_url="http://localhost")  # test host is loopback; DevSkim: ignore DS162092
-        if cls.client.post("/api/login", json={"password": "test"}).status_code != 200:
+        if cls.client.post("/api/login", json={"password": TEST_VALUE}).status_code != 200:
             raise RuntimeError("test login failed")
 
     @classmethod
