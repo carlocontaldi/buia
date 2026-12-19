@@ -6,10 +6,13 @@ From core:  python -m unittest discover -s tests
 """
 import importlib.util
 import os
+import struct
 import subprocess  # nosec B404
 import sys
 import tempfile
+import types
 import unittest
+import zlib
 from pathlib import Path
 from unittest.mock import patch
 
@@ -54,6 +57,38 @@ def picture(ext="png", size="80x60") -> bytes:
                   "-c:v", {"png": "png", "jpg": "mjpeg"}[ext], "-")
 
 
+def grey_png(width, height) -> bytes:
+    """A black picture of exactly width x height pixels, written by hand (8-bit grey, deflated: a few KB however large), so a size limit can be tried without ffmpeg."""
+    def chunk(kind, data):
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+    z = zlib.compressobj(9)
+    body = b"".join(z.compress(bytes(width + 1)) for _ in range(height)) + z.flush()  # each row: filter byte 0, then width black pixels
+    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 0, 0, 0, 0)) + chunk(b"IDAT", body) + chunk(b"IEND", b"")
+
+
+def plain_clip(seconds) -> bytes:
+    """A 16x16 grey webm of exactly this many seconds (one frame per second): cheap even when it is ten minutes long."""
+    with tempfile.TemporaryDirectory() as d:
+        target = os.path.join(d, "clip.webm")
+        ffmpeg("-f", "lavfi", "-i", f"color=c=gray:s=16x16:r=1:d={seconds}", "-c:v", "libvpx-vp9", "-pix_fmt", "yuv420p", "-deadline", "realtime", "-cpu-used", "8", target)
+        return Path(target).read_bytes()
+
+
+def three_bands() -> bytes:
+    """A 160x40 picture: 40 black columns, 80 mid-grey ones, 40 white ones."""
+    row = bytes([0]) * 40 + bytes([128]) * 80 + bytes([255]) * 40
+    return ffmpeg("-f", "rawvideo", "-pix_fmt", "gray", "-s", "160x40", "-i", "-", "-frames:v", "1", "-c:v", "png", "-f", "image2", "-", stdin=row * 40)
+
+
+def top_row(png: bytes, width: int) -> bytes:
+    """The grey levels of the first row of a picture that is `width` pixels wide."""
+    return ffmpeg("-i", "-", "-frames:v", "1", "-pix_fmt", "gray", "-f", "rawvideo", "-", stdin=png)[:width]
+
+
+def rgb_of(png: bytes) -> bytes:
+    return ffmpeg("-i", "-", "-frames:v", "1", "-pix_fmt", "rgb24", "-f", "rawvideo", "-", stdin=png)
+
+
 class SniffTests(unittest.TestCase):
     def test_the_first_bytes_decide_not_the_name(self):
         self.assertEqual(mediain.sniff(b"\x89PNG\r\n\x1a\n" + b"x" * 8), "png")
@@ -67,12 +102,28 @@ class SniffTests(unittest.TestCase):
         for text in (b"#EXTM3U\n#EXT-X-VERSION:3\nfile:///etc/passwd", b"ffconcat version 1.0\nfile /etc/passwd", b"<svg xmlns='http://www.w3.org/2000/svg'/>", b""):
             self.assertIsNone(mediain.sniff(text))  # playlists and scripts that make ffmpeg open other files or addresses never reach it
 
+    def test_riff_files_that_are_not_webp_are_not_pictures(self):
+        self.assertIsNone(mediain.sniff(b"RIFF\0\0\0\0WAVEfmt "))  # a sound
+        self.assertIsNone(mediain.sniff(b"RIFF\0\0\0\0AVI LIST"))  # an AVI clip
+        self.assertIsNone(mediain.sniff(b"\0\0\0\0\0\0\0\0WEBP"))  # WEBP where a RIFF file has it, but not a RIFF file
+
+    def test_a_quicktime_file_is_told_from_an_mp4_by_its_brand_whatever_follows(self):
+        self.assertEqual(mediain.sniff(b"\0\0\0\x14ftypqt  \0\0\0\0moov"), "mov")  # real files go on after the brand
+        self.assertEqual(mediain.sniff(b"\0\0\0\x18ftypisom\0\0\x02\0isomiso2"), "mp4")
+
+    def test_a_data_url_is_the_mime_type_and_the_base64_of_the_bytes(self):
+        self.assertEqual(mediain.data_url(b"abc", "image/png"), "data:image/png;base64,YWJj")
+
     def test_names_and_fit(self):
         self.assertTrue(mediain.NAME_RE.fullmatch("20261212-101010-cat-0123456789abcdef.webm"))
         for bad in ("../20261212-101010-cat.png", "20261212-101010-cat.svg", "cat.png", "20261212-101010-a/b.png"):
             self.assertFalse(mediain.NAME_RE.fullmatch(bad), bad)
         self.assertEqual(mediain.fit(1920, 1080, 768), (768, 432))
         self.assertEqual(mediain.fit(100, 51, 768), (100, 52))  # never larger, always even
+
+    def test_a_very_long_picture_keeps_at_least_two_pixels_on_its_short_side(self):
+        self.assertEqual(mediain.fit(1000, 3, 100), (100, 2))
+        self.assertEqual(mediain.fit(3, 1000, 100), (2, 100))
 
 
 class DescribeTests(unittest.TestCase):
@@ -94,6 +145,100 @@ class DescribeTests(unittest.TestCase):
         big = b"\x89PNG\r\n\x1a\n" + b"\0" * mediain.MAX_BYTES["image"]
         with self.assertRaisesRegex(mediain.MediaError, "at most 25 MB"):
             mediain.describe(big)
+
+
+class LimitTests(unittest.TestCase):
+    """Each limit holds exactly: what is at it is taken, one over is refused with the message that names it."""
+
+    def message(self, raw):
+        try:
+            mediain.describe(raw)
+        except mediain.MediaError as e:
+            return str(e)
+        return ""
+
+    def test_a_picture_may_be_25_mb_and_a_video_100_mb(self):
+        for head, kind, size in ((b"\x89PNG\r\n\x1a\n", "image", 25_000_000), (b"\0\0\0\x18ftypisom", "video", 100_000_000)):
+            with self.subTest(kind=kind):
+                self.assertNotIn("at most", self.message(head + bytes(size - len(head))))  # too big is not what is wrong with it (it is not a picture at all)
+                self.assertIn(f"{kind} can be at most {size // 1_000_000} MB", self.message(head + bytes(size + 1 - len(head))))
+
+    def test_a_picture_may_have_40_megapixels(self):
+        self.assertEqual(mediain.describe(grey_png(8000, 5000))[1]["width"], 8000)
+        with self.assertRaisesRegex(mediain.MediaError, "larger than 40 megapixels"):
+            mediain.describe(grey_png(8001, 5000))  # 40,005,000 pixels, though 8001 + 5000 is a small number
+
+    def test_a_clip_may_run_ten_minutes(self):
+        self.assertAlmostEqual(mediain.describe(plain_clip(600))[1]["duration"], 600.0, places=1)
+        with self.assertRaisesRegex(mediain.MediaError, "longer than 10 minutes"):
+            mediain.describe(plain_clip(601))
+
+    def test_a_clip_of_more_than_a_minute_is_measured_in_seconds(self):
+        self.assertAlmostEqual(mediain.describe(plain_clip(65))[1]["duration"], 65.0, places=1)
+
+    def test_hours_minutes_and_seconds_of_a_header_add_up(self):
+        # nothing over ten minutes gets through describe(), so the hour can only be seen here
+        self.assertEqual(mediain._seconds(mediain._DURATION.search("  Duration: 01:02:03.50, start: 0.000000")), 3723.5)
+
+
+class HeaderTests(unittest.TestCase):
+    """What info() makes of the text ffmpeg prints about a file, for the cases a real clip does not make easy."""
+
+    def info_from(self, *prints):
+        answers = iter(prints)
+
+        def run(_self, args, ok_codes=(0,)):  # the n-th ffmpeg run prints the n-th text
+            return types.SimpleNamespace(returncode=0, stdout=b"", stderr=next(answers).encode())
+        with patch.object(mediain.Work, "run", run), mediain.Work(b"", "webm") as w:
+            return w.info()
+
+    def header(self, duration="00:01:05.50", rate="30 fps, 30 tbr"):
+        return f"Input #0, matroska,webm, from 'in.bin':\n  Duration: {duration}, start: 0.000000, bitrate: N/A\n  Stream #0:0: Video: vp9, yuv420p, 64x48, {rate}, 1k tbn\n"
+
+    def test_the_header_gives_length_and_frame_rate(self):
+        info = self.info_from(self.header())
+        self.assertEqual((info["duration"], info["fps"], info["width"], info["height"]), (65.5, 30.0, 64, 48))
+
+    def test_a_header_without_a_frame_rate_leaves_it_empty(self):
+        self.assertIsNone(self.info_from(self.header(rate="1k tbr"))["fps"])
+
+    def test_a_header_without_a_length_is_read_to_the_end_and_the_last_time_counts(self):
+        counter = "frame=  4 time=00:00:00.50 bitrate=N/A\nframe=  8 time=00:00:01.00 bitrate=N/A\nframe= 20 time=00:00:02.50 bitrate=N/A\n"
+        self.assertEqual(self.info_from(self.header(duration="N/A"), counter)["duration"], 2.5)
+
+    def test_a_real_clip_written_to_a_pipe_has_no_length_in_its_header(self):
+        raw = b"".join(bytes([lv]) * (64 * 48) for lv in (0, 40, 80, 120, 160, 200, 220, 250))
+        piped = ffmpeg("-f", "rawvideo", "-pix_fmt", "gray", "-s", "64x48", "-r", "8", "-i", "-", "-c:v", "libvpx-vp9", "-pix_fmt", "yuv420p", "-f", "webm", "-", stdin=raw)
+        self.assertAlmostEqual(mediain.describe(piped)[1]["duration"], 1.0, delta=0.2)
+
+    def test_a_clip_whose_length_cannot_be_found_is_refused(self):
+        with self.assertRaisesRegex(mediain.MediaError, "length of this video could not be read"):
+            self.info_from(self.header(duration="N/A"), "no counter printed\n")
+        with self.assertRaisesRegex(mediain.MediaError, "length of this video could not be read"):
+            self.info_from(self.header(duration="00:00:00.00"))  # a clip of no length has no frame to give
+
+
+class FailureTests(unittest.TestCase):
+    """When ffmpeg fails, the user is told why in one line."""
+
+    def refusal(self, stderr: bytes, ext="png"):
+        done = types.SimpleNamespace(returncode=2, stdout=b"", stderr=stderr)
+        with patch.object(mediain.subprocess, "run", return_value=done), mediain.Work(b"x", ext) as w:
+            with self.assertRaises(mediain.MediaError) as e:
+                w.run(["-i", "in.bin"])
+        return str(e.exception)
+
+    def test_the_last_line_of_what_ffmpeg_said_is_the_reason(self):
+        self.assertEqual(self.refusal(b"first\nsecond\nthe real reason\n"), "the file could not be read as image: the real reason")
+        self.assertEqual(self.refusal(b"in.bin: no\n", "webm"), "the file could not be read as video: in.bin: no")
+
+    def test_silence_is_an_unknown_error_and_a_long_line_is_cut_at_200_characters(self):
+        self.assertEqual(self.refusal(b""), "the file could not be read as image: unknown error")
+        self.assertEqual(self.refusal(b"x" * 300), "the file could not be read as image: " + "x" * 200)
+
+    def test_a_picture_that_ffmpeg_cannot_decode_is_refused_with_a_message(self):
+        with self.assertRaisesRegex(mediain.MediaError, r"^the file could not be read as image: [^\n]+$"):
+            mediain.frame_png(b"\x89PNG\r\n\x1a\n" + b"garbage" * 10, "png", "first", (8, 8))
 
 
 class CommandLineTests(unittest.TestCase):
@@ -138,6 +283,36 @@ class FrameTests(unittest.TestCase):
         ext, info = mediain.describe(png)
         self.assertEqual((ext, info["width"], info["height"]), ("png", 64, 64))
 
+    def test_a_frame_cut_to_fit_shows_the_middle_and_one_just_scaled_shows_everything(self):
+        wide = three_bands()
+        self.assertTrue(all(abs(v - 128) <= 3 for v in top_row(mediain.frame_png(wide, "png", "first", (64, 64)), 64)))  # the black and white ends are cut off
+        with mediain.Work(wide, "png") as w:
+            row = top_row(w.frame("first", "png", (64, 64)), 64)  # not cover: the whole picture, squeezed to the size
+        self.assertLess(row[0], 10)
+        self.assertGreater(row[-1], 245)
+
+    def test_a_picture_at_its_own_size_comes_back_unchanged(self):
+        src = picture("png", "80x60")
+        self.assertEqual(rgb_of(mediain.frame_png(src, "png", "first", (80, 60))), rgb_of(src))  # a png is not squeezed through a lossy colour format
+
+    def test_a_time_after_the_end_of_a_clip_has_no_frame(self):
+        with self.assertRaisesRegex(mediain.MediaError, "no frame could be read at that point"):
+            mediain.frame_png(self.clip, "webm", 100.0, (16, 16))
+
+    def test_an_empty_frame_file_is_no_frame(self):
+        def run(work, args, ok_codes=(0,)):
+            (work.dir / "out.png").write_bytes(b"")  # ffmpeg left an empty file
+            return types.SimpleNamespace(returncode=0, stdout=b"", stderr=b"")
+        with patch.object(mediain.Work, "run", run), mediain.Work(picture("png"), "png") as w:
+            with self.assertRaisesRegex(mediain.MediaError, "no frame could be read at that point"):
+                w.frame("first", "png")
+
+    def test_each_shot_of_a_clip_comes_from_the_moment_it_is_labelled_with(self):
+        early, late = mediain.sample_jpegs(self.clip, "webm", 2, 32)
+        self.assertEqual((early[0], late[0]), (0.25, 0.75))
+        self.assertTrue(60 < grey_of(early[1]) < 110)  # a quarter of the way: the clip is still dark
+        self.assertGreater(grey_of(late[1]), 200)  # three quarters: nearly white
+
     def test_samples_are_spread_over_a_clip_and_are_jpegs(self):
         shots = mediain.sample_jpegs(self.clip, "webm", 4, 32)
         self.assertEqual(len(shots), 4)
@@ -155,6 +330,11 @@ class JoinTests(unittest.TestCase):
         self.assertEqual((ext, info["width"], info["height"], info["fps"]), ("webm", 64, 48, 8.0))
         self.assertAlmostEqual(info["duration"], 6 / 8, places=1)  # 4 + 3 frames - the repeated one
         self.assertGreater(grey_of(mediain.frame_png(joined, "webm", "last", (16, 16))), 200)
+
+    def test_a_clip_of_odd_size_is_joined_at_the_even_size_below_it(self):
+        a, b = grey_clip([0, 50, 100, 150], size=(63, 47)), grey_clip([150, 200, 250], "mp4", size=(32, 24))
+        info = mediain.describe(mediain.join_videos(a, "webm", b, "mp4"))[1]
+        self.assertEqual((info["width"], info["height"]), (62, 46))  # yuv420p needs both even
 
 
 @unittest.skipUnless(importlib.util.find_spec("fastapi") and importlib.util.find_spec("httpx"), "fastapi and httpx are not installed here")
