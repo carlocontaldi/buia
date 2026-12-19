@@ -11,7 +11,7 @@ import shutil
 import tempfile
 import threading
 import unittest
-from http.server import ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest.mock import patch
 
@@ -469,6 +469,280 @@ class CogVideoI2VTests(Base):
         self.use("cogvideox-2b")
         self.assertEqual(self.finish(self.start().json()["id"])["state"], "done")
         self.assertNotIn("init_image", Fake.posted[0])
+
+
+class OtherServer:
+    """A server that must not be called: answers 500 to everything and keeps what it was asked."""
+
+    def __init__(self, test):
+        hits = self.hits = []
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                hits.append(self.path)
+                self.send_error(500)
+
+            do_POST = do_GET
+
+            def log_message(self, fmt, *args):
+                pass
+
+        self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)  # fake backend binds loopback only; DevSkim: ignore DS162092
+        threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
+        self.url = f"http://127.0.0.1:{self.httpd.server_port}"  # fake backend is loopback only; DevSkim: ignore DS162092
+        test.addCleanup(self.httpd.server_close)
+        test.addCleanup(self.httpd.shutdown)
+
+
+class ToolCase(Base):
+    """What a chat model gets from generate_video and generate_image: the limits and the defaults their tool descriptions promise.
+    A refused call never reaches a server (the chat model is not unloaded for it)."""
+
+    def refused(self, out, *words):
+        self.assertIsInstance(out, str)
+        self.assertTrue(out.startswith("error: "), out)
+        for word in words:
+            self.assertIn(word, out)
+        self.assertEqual(Fake.posted, [], "a refused call must not start a job")
+
+    def ran(self, out):
+        """The body the server got for a call that was accepted."""
+        self.assertIsInstance(out, tuple, out)
+        self.assertTrue(out[0].startswith("saved "), out[0])
+        self.assertEqual(len(Fake.posted), 1)
+        return Fake.posted.pop()
+
+
+class VideoToolTests(ToolCase):
+    def test_an_empty_prompt_is_refused(self):
+        self.assertEqual(agent.generate_video("  "), "error: empty prompt")
+        self.assertEqual(Fake.posted, [])
+
+    def test_a_video_without_options_gets_the_defaults_the_description_promises(self):
+        body = self.ran(agent.generate_video("waves"))
+        self.assertEqual((body["width"], body["height"], body["video_frames"], body["sample_params"]["sample_steps"]), (256, 256, 17, 10))
+        self.assertNotIn("init_image", body)
+
+    def test_both_ends_of_every_range_are_accepted(self):
+        for width, height, frames, steps in ((128, 128, 5, 1), (512, 512, 33, 20), (512, 128, 9, 20), (128, 512, 13, 1)):
+            with self.subTest(width=width, height=height, frames=frames, steps=steps):
+                body = self.ran(agent.generate_video("waves", width=width, height=height, frames=frames, steps=steps))
+                self.assertEqual((body["width"], body["height"], body["video_frames"], body["sample_params"]["sample_steps"]), (width, height, frames, steps))
+
+    def test_a_width_or_height_outside_the_range_or_not_a_multiple_of_16_is_refused_with_the_range(self):
+        for key, value in (("width", 112), ("width", 528), ("width", 130), ("height", 112), ("height", 528), ("height", 130)):
+            with self.subTest(**{key: value}):
+                self.refused(agent.generate_video("waves", **{key: value}), "multiples of 16 between 128 and 512")
+
+    def test_frames_that_are_too_few_too_many_or_not_4n_plus_1_are_refused_with_the_rule(self):
+        for frames in (1, 7, 8, 37):
+            with self.subTest(frames=frames):
+                self.refused(agent.generate_video("waves", frames=frames), "frames must be 5, 9, 13, ... up to 33")
+
+    def test_steps_outside_1_to_20_are_refused_with_the_range(self):
+        for steps in (0, 21):
+            with self.subTest(steps=steps):
+                self.refused(agent.generate_video("waves", steps=steps), "steps must be between 1 and 20")
+
+    def test_a_video_model_that_cannot_start_from_a_picture_refuses_a_source_with_its_message(self):
+        e = self.upload(picture("png"))
+        with patch.object(agent.sdmodels, "video_start_support", lambda: False):
+            self.assertEqual(agent.generate_video("waves", source=e["name"]), agent.NO_PICTURE_MODEL)
+        self.assertEqual(Fake.posted, [])
+
+    def test_a_model_whose_flags_are_unknown_gets_the_picture_and_decides_itself(self):
+        e = self.upload(picture("png"))
+        with patch.object(agent.sdmodels, "video_start_support", lambda: None):
+            body = self.ran(agent.generate_video("waves", source=e["name"]))
+        self.assertIn("init_image", body)
+
+    def test_a_picture_is_scaled_to_the_size_of_the_video_and_a_missing_source_is_refused(self):
+        e = self.upload(picture("png", "160x40"))
+        with patch.object(agent.sdmodels, "video_start_support", lambda: True):
+            body = self.ran(agent.generate_video("waves", width=128, height=192, source=e["name"]))
+            ext, info = mediain.describe(base64.b64decode(body["init_image"]))
+            self.assertEqual((ext, info["width"], info["height"]), ("png", 128, 192))
+            out = agent.generate_video("waves", source="20261212-101010-gone-0123456789abcdef.png")
+        self.refused(out, "does not exist")
+
+    def test_a_clip_is_continued_from_its_last_frame_by_default_and_from_its_first_when_asked(self):
+        old = self.upload(grey_clip([0, 100, 200, 250]), "old.webm")
+        with patch.object(agent.sdmodels, "video_start_support", lambda: True), patch.object(mediain, "join_videos", lambda *a: b"JOINED"):
+            for kwargs, want in (({}, 250), ({"frame": "last"}, 250), ({"frame": "first"}, 0)):
+                with self.subTest(kwargs):
+                    body = self.ran(agent.generate_video("waves", source=old["name"], **kwargs))
+                    self.assertLess(abs(grey_of(base64.b64decode(body["init_image"])) - want), 12)
+
+    def test_the_new_part_is_joined_after_the_clip_it_continues_unless_join_is_false(self):
+        old = self.upload(grey_clip([0, 100, 200, 250]), "old.webm")
+        before = (agent.INPUTS / old["name"]).read_bytes()
+        new = base64.b64decode(VIDEO_DONE["result"]["b64_json"])
+        joined = []
+        with patch.object(agent.sdmodels, "video_start_support", lambda: True), \
+                patch.object(mediain, "join_videos", lambda a, ae, b, be: joined.append((a, ae, b, be)) or b"JOINED"):
+            out, media = agent.generate_video("waves", source=old["name"])
+            self.assertEqual(joined, [(before, "webm", new, "webm")])
+            self.assertIn(f"joined after {old['name']}", out)
+            self.assertEqual((agent.GENERATED / media[0]["url"].rsplit("/", 1)[-1]).read_bytes(), b"JOINED")
+            joined.clear()
+            agent.generate_video("waves", source=old["name"], join=False)
+            agent.generate_video("waves", source=old["name"], frame="first")
+            self.assertEqual(joined, [])
+
+    def test_a_picture_is_never_joined_to_anything(self):
+        e = self.upload(picture("png"))
+        with patch.object(agent.sdmodels, "video_start_support", lambda: True), patch.object(mediain, "join_videos", side_effect=AssertionError("joined")):
+            out, _ = agent.generate_video("waves", source=e["name"])
+        self.assertNotIn("joined", out)
+
+
+class CogToolTests(ToolCase):
+    """generate_video while a CogVideoX model is selected: one fixed format, its own steps, and the cogvideo service."""
+
+    def setUp(self):
+        super().setUp()
+        self.cog_url = agent.sdmodels.COG_URL
+        agent.sdmodels.COG_URL = self.url
+        self.addCleanup(setattr, agent.sdmodels, "COG_URL", self.cog_url)
+
+    def use(self, pid):
+        patcher = patch.object(agent.sdmodels, "cog_preset", lambda: agent.sdmodels.preset(pid))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_the_call_goes_to_the_cogvideo_service_and_not_to_the_sd_video_server(self):
+        self.use("cogvideox-2b")
+        wrong = OtherServer(self)
+        agent.SD_VIDEO_URL = wrong.url
+        self.ran(agent.generate_video("waves", steps=10))
+        self.assertEqual(wrong.hits, [])
+
+    def test_without_a_cogvideo_model_the_call_goes_to_the_sd_video_server_and_not_to_the_cogvideo_service(self):
+        wrong = OtherServer(self)
+        agent.sdmodels.COG_URL = wrong.url
+        self.ran(agent.generate_video("waves"))
+        self.assertEqual(wrong.hits, [])
+
+    def test_the_format_is_fixed_whatever_size_and_frames_are_asked_for_and_steps_default_to_50(self):
+        self.use("cogvideox-2b")
+        body = self.ran(agent.generate_video("waves", width=640, height=100, frames=3, seed=5))
+        self.assertEqual((body["width"], body["height"], body["video_frames"], body["seed"], body["output_format"]), (720, 480, 49, 5, "webm"))
+        self.assertEqual(body["sample_params"]["sample_steps"], 50)
+        self.assertNotIn("init_image", body)
+
+    def test_steps_from_10_to_50_are_accepted_and_others_refused_with_the_range(self):
+        self.use("cogvideox-2b")
+        for steps in (10, 50):
+            with self.subTest(steps=steps):
+                self.assertEqual(self.ran(agent.generate_video("waves", steps=steps))["sample_params"]["sample_steps"], steps)
+        for steps in (9, 51):
+            with self.subTest(steps=steps):
+                self.refused(agent.generate_video("waves", steps=steps), "steps must be between 10 and 50")
+
+    def test_a_source_is_refused_by_the_text_model_with_its_message(self):
+        self.use("cogvideox-2b")
+        e = self.upload(picture("png"))
+        self.assertEqual(agent.generate_video("waves", source=e["name"]), agent.NO_PICTURE_MODEL)
+        self.assertEqual(Fake.posted, [])
+
+    def test_the_picture_model_refuses_a_call_without_a_source_with_its_message(self):
+        self.use("cogvideox-5b-i2v")
+        self.assertEqual(agent.generate_video("waves"), agent.NEEDS_PICTURE_MODEL)
+        self.assertEqual(Fake.posted, [])
+
+    def test_a_source_that_is_gone_is_refused_with_the_reason(self):
+        self.use("cogvideox-5b-i2v")
+        self.refused(agent.generate_video("waves", source="20261212-101010-gone-0123456789abcdef.png"), "does not exist")
+
+    def test_a_clip_is_continued_from_its_last_frame_by_default_and_from_its_first_when_asked(self):
+        self.use("cogvideox-5b-i2v")
+        old = self.upload(grey_clip([0, 100, 200, 250]), "old.webm")
+        with patch.object(mediain, "join_videos", lambda *a: b"JOINED"):
+            for kwargs, want in (({"steps": 10}, 250), ({"frame": "last"}, 250), ({"frame": "first"}, 0)):
+                with self.subTest(kwargs):
+                    body = self.ran(agent.generate_video("waves", source=old["name"], **kwargs))
+                    self.assertLess(abs(grey_of(base64.b64decode(body["init_image"])) - want), 12)
+
+    def test_the_new_part_is_joined_after_the_clip_it_continues_unless_join_is_false(self):
+        self.use("cogvideox-5b-i2v")
+        old = self.upload(grey_clip([0, 100, 200, 250]), "old.webm")
+        before = (agent.INPUTS / old["name"]).read_bytes()
+        new = base64.b64decode(VIDEO_DONE["result"]["b64_json"])
+        joined = []
+        with patch.object(mediain, "join_videos", lambda a, ae, b, be: joined.append((a, ae, b, be)) or b"JOINED"):
+            out, media = agent.generate_video("waves", source=old["name"], steps=10)
+            self.assertEqual(joined, [(before, "webm", new, "webm")])
+            self.assertIn(f"joined after {old['name']}", out)
+            self.assertEqual((agent.GENERATED / media[0]["url"].rsplit("/", 1)[-1]).read_bytes(), b"JOINED")
+            joined.clear()
+            agent.generate_video("waves", source=old["name"], steps=10, join=False)
+            agent.generate_video("waves", source=old["name"], steps=10, frame="first")
+            self.assertEqual(joined, [])
+
+    def test_a_picture_is_never_joined_to_anything(self):
+        self.use("cogvideox-5b-i2v")
+        e = self.upload(picture("png"))
+        with patch.object(mediain, "join_videos", side_effect=AssertionError("joined")):
+            out, _ = agent.generate_video("waves", source=e["name"], steps=10)
+        self.assertNotIn("joined", out)
+
+
+class ImageToolTests(ToolCase):
+    def setUp(self):
+        super().setUp()
+        Fake.script, Fake.log_path = [IMAGE_DONE], self.logdir / "active-image.log"
+
+    def test_an_empty_prompt_is_refused(self):
+        self.assertEqual(agent.generate_image(" "), "error: empty prompt")
+        self.assertEqual(Fake.posted, [])
+
+    def test_an_image_without_options_is_512_square_with_a_random_seed_and_no_base(self):
+        body = self.ran(agent.generate_image("a fox"))
+        self.assertEqual((body["width"], body["height"], body["output_format"]), (512, 512, "png"))
+        self.assertLess(body["seed"], 0)  # a negative seed is what sd.cpp takes as "pick one": the same prompt gives a new image each time
+        self.assertNotIn("init_image", body)
+        self.assertNotIn("strength", body)
+
+    def test_a_given_seed_is_sent(self):
+        self.assertEqual(self.ran(agent.generate_image("a fox", seed=7))["seed"], 7)
+
+    def test_both_ends_of_the_size_range_are_accepted(self):
+        for width, height in ((256, 256), (768, 768), (768, 256), (256, 768)):
+            with self.subTest(width=width, height=height):
+                body = self.ran(agent.generate_image("a fox", width=width, height=height))
+                self.assertEqual((body["width"], body["height"]), (width, height))
+
+    def test_a_width_or_height_outside_the_range_or_not_a_multiple_of_16_is_refused_with_the_range(self):
+        for key, value in (("width", 240), ("width", 784), ("width", 264), ("height", 240), ("height", 784), ("height", 264)):
+            with self.subTest(**{key: value}):
+                self.refused(agent.generate_image("a fox", **{key: value}), "multiples of 16 between 256 and 768")
+
+    def test_strength_defaults_to_0_75_and_both_ends_of_its_range_are_accepted(self):
+        e = self.upload(picture("png"))
+        self.assertEqual(self.ran(agent.generate_image("a fox", source=e["name"]))["strength"], 0.75)
+        for strength in (0.05, 1, 0.5):
+            with self.subTest(strength=strength):
+                self.assertEqual(self.ran(agent.generate_image("a fox", source=e["name"], strength=strength))["strength"], float(strength))
+
+    def test_a_strength_outside_0_05_to_1_is_refused_with_the_range(self):
+        e = self.upload(picture("png"))
+        for strength in (0, 0.04, 1.01, 2, -1, True):
+            with self.subTest(strength=strength):
+                self.refused(agent.generate_image("a fox", source=e["name"], strength=strength), "strength must be between 0.05 and 1")
+
+    def test_strength_without_a_base_picture_is_ignored(self):
+        body = self.ran(agent.generate_image("a fox", strength=7))
+        self.assertNotIn("strength", body)
+
+    def test_a_clip_gives_its_last_frame_by_default_and_its_first_when_asked(self):
+        old = self.upload(grey_clip([0, 100, 200, 250]), "old.webm")
+        for kwargs, want in (({}, 250), ({"frame": "last"}, 250), ({"frame": "first"}, 0)):
+            with self.subTest(kwargs):
+                body = self.ran(agent.generate_image("a fox", width=256, height=256, source=old["name"], **kwargs))
+                self.assertLess(abs(grey_of(base64.b64decode(body["init_image"])) - want), 12)
+
+    def test_a_source_that_is_gone_is_refused_with_the_reason(self):
+        self.refused(agent.generate_image("a fox", source="20261212-101010-gone-0123456789abcdef.png"), "does not exist")
 
 
 if __name__ == "__main__":
