@@ -488,6 +488,28 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(server.PROCS, {})
         self.assertEqual(list(self.tmp.iterdir()), [])
 
+    def test_a_process_that_cannot_start_ends_the_job_and_frees_the_server(self):
+        with patch.object(server.subprocess, "Popen", side_effect=OSError("no python here")):
+            jid = self.post_video()
+            job = self.wait_for(jid, "failed")
+            self.assertIn("no python here", job["error"])
+            self.assertEqual(self.request("GET", f"/sdcpp/v1/jobs/{jid}/result")[0], 404)
+            self.assertEqual(server.PROCS, {})
+            self.assertEqual(list(self.tmp.iterdir()), [])
+            again = self.post_video()  # not a 409: nothing is running any more
+            self.wait_for(again, "failed")
+
+    def test_a_job_file_that_cannot_be_written_ends_the_job_and_frees_the_server(self):
+        started = []
+        with patch.object(server.Path, "write_text", side_effect=OSError("disk full")), \
+                patch.object(server.subprocess, "Popen", lambda *a, **k: started.append(a)):
+            jid = self.post_video()
+            job = self.wait_for(jid, "failed")
+            self.assertIn("disk full", job["error"])
+            self.assertEqual(started, [])  # no process without its job file
+            again = self.post_video()
+            self.wait_for(again, "failed")
+
     def test_cancel_of_an_unknown_job_is_a_404(self):
         self.assertEqual(self.request("POST", "/sdcpp/v1/jobs/nope/cancel")[0], 404)
         self.assertEqual(self.request("POST", "/sdcpp/v1/jobs//cancel")[0], 404)

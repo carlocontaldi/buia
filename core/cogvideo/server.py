@@ -55,8 +55,8 @@ def job_path(jid: str, suffix: str) -> Path:
 def run_job(jid: str, body: dict) -> None:
     out = job_path(jid, ".webm")
     job_file = out.with_suffix(".json")
-    job_file.write_text(json.dumps(body | {"out": str(out)}), encoding="utf-8")
     try:
+        job_file.write_text(json.dumps(body | {"out": str(out)}), encoding="utf-8")
         proc = subprocess.Popen(  # nosec  # nosemgrep: dangerous-subprocess-use-audit (our own generate.py and a job file named by a validated hex id)
             [sys.executable, str(HERE / "generate.py"), str(job_file)])
         with LOCK:
@@ -80,6 +80,10 @@ def run_job(jid: str, body: dict) -> None:
                 job = JOBS.get(jid)
                 if job is not None:
                     JOBS[jid] = {"status": "cancelled", "error": "job cancelled by client"} if job.get("cancelling") else {"status": "failed", "error": msg}
+    except OSError as e:  # no job file or no process: end the job, or it stays "running" and every later POST gets a 409
+        with LOCK:
+            if jid in JOBS:
+                JOBS[jid] = {"status": "failed", "error": f"the generation job could not be run: {e}"}
     finally:
         with LOCK:
             PROCS.pop(jid, None)
