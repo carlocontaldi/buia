@@ -54,6 +54,18 @@ class FieldTests(unittest.TestCase):
         self.assertEqual((f["cfg_scale"]["default"], f["cfg_scale"]["placeholder"], f["sampler"]["placeholder"]), (None, "6.0", "euler"))
         self.assertEqual(f["flow_shift"]["placeholder"], "model default")
 
+    def test_the_seed_starts_on_the_random_one_its_help_text_names(self):
+        for engine in ("sd", "cogvideo"):
+            seed = {f["key"]: f for f in videogen.fields(engine, CAPS)}["seed"]
+            self.assertEqual(seed["default"], -1)  # what the form shows in the box
+            self.assertIn("-1 picks a random one", seed["help"])
+
+    def test_cogvideo_takes_a_picture_or_clip_to_start_from_only_when_the_model_does(self):
+        self.assertFalse({"source", "frame", "join"} & set(self.keys("cogvideo")))  # the 2B model makes a video from text only
+        f = {f["key"]: f for f in videogen.fields("cogvideo", CAPS, start=True)}
+        self.assertEqual(list(f), ["source", "frame", "join", "negative_prompt", "steps", "guidance", "seed"])
+        self.assertEqual(f["source"]["label"], "Start from")  # a video panel: a clip can be continued and joined, not only used as a base
+
 
 class BuildBodyTests(unittest.TestCase):
     def body(self, engine="sd", **values):
@@ -158,6 +170,45 @@ class BuildBodyTests(unittest.TestCase):
     def test_a_negative_prompt_of_2000_characters_is_the_longest(self):
         self.assertEqual(self.body(negative_prompt="x" * 2000)["negative_prompt"], "x" * 2000)
         self.assertIn("2000", self.bad(negative_prompt="x" * 2001))
+
+
+class SourceRequestTests(unittest.TestCase):
+    NAME = "20261212-101010-cat-0123456789abcdef.png"
+
+    def ask(self, **values):
+        return videogen.source_request(values)
+
+    def test_no_source_is_none(self):
+        for source in (None, "", "   "):
+            with self.subTest(source=source):
+                self.assertIsNone(self.ask(source=source))
+        self.assertIsNone(self.ask())
+
+    def test_a_file_name_or_the_address_it_is_served_from_names_the_source(self):
+        want = {"name": self.NAME, "frame": "last", "join": True}  # a clip is continued from its last frame and joined, unless told otherwise
+        for source in (self.NAME, f"  {self.NAME} ", f"/api/inputs/{self.NAME}", f"/api/media/{self.NAME}"):
+            with self.subTest(source=source):
+                self.assertEqual(self.ask(source=source), want)
+
+    def test_anything_else_is_not_a_source(self):
+        for source in ("notes.md", "20261212-101010-cat.svg", f"{self.NAME}/", "../chats/x", 5, ["a"], {"name": self.NAME}):
+            with self.subTest(source=source), self.assertRaisesRegex(videogen.BadValue, "attached or generated picture or video"):
+                self.ask(source=source)
+
+    def test_frame_and_join_default_to_the_last_frame_and_joining(self):
+        for blank in (None, "", " "):
+            self.assertEqual(self.ask(source=self.NAME, frame=blank, join=blank), {"name": self.NAME, "frame": "last", "join": True})
+
+    def test_the_new_part_is_joined_only_to_the_last_frame_of_a_clip_and_only_when_asked(self):
+        for frame, join, joined in (("last", "yes", True), ("last", "no", False), ("first", "yes", False), ("first", "no", False)):
+            with self.subTest(frame=frame, join=join):
+                self.assertEqual(self.ask(source=self.NAME, frame=frame, join=join), {"name": self.NAME, "frame": frame, "join": joined})
+
+    def test_a_frame_or_join_that_is_not_offered_is_refused_with_a_message(self):
+        with self.assertRaisesRegex(videogen.BadValue, "Frame must be first or last"):
+            self.ask(source=self.NAME, frame="middle")
+        with self.assertRaisesRegex(videogen.BadValue, "Join must be yes or no"):
+            self.ask(source=self.NAME, join="maybe")
 
 
 class PercentTests(unittest.TestCase):
