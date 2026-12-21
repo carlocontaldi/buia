@@ -77,8 +77,9 @@ class FakeGenerate:
     """Stands in for subprocess.Popen(["python", "generate.py", "<job.json>"]): wait() writes the video the job asks for, or an error.
     While it waits on the gate, terminate() ends it like SIGTERM would: return code -15 and no video."""
 
-    def __init__(self, size=None, rc=0, error=None, gate=None, progress=None):
+    def __init__(self, size=None, rc=0, error=None, gate=None, progress=None, video=None):
         self.size, self.rc, self.error, self.gate, self.progress = size, rc, error, gate, progress
+        self.video = rc == 0 if video is None else video  # whether wait() leaves a video file; by default only a run that succeeds does
         self.job = None  # the job file as generate.py would have read it
         self.terminated = threading.Event()
 
@@ -97,13 +98,13 @@ class FakeGenerate:
         if self.terminated.is_set():
             return -15
         out = Path(self.job["out"])
-        if self.rc == 0:
+        if self.video:
             with out.open("wb") as f:
                 if self.size:
                     f.truncate(self.size)  # a sparse file: big, but free
                 else:
                     f.write(b"webm:" + self.job["prompt"].encode())
-        elif self.error:
+        if self.error:
             Path(str(out) + ".error").write_text(self.error, encoding="utf-8")
         return self.rc
 
@@ -132,6 +133,39 @@ class CheckTests(unittest.TestCase):
                 self.assertIsNone(job)
                 self.assertIn(word, why)
 
+    def test_an_empty_or_non_text_prompt_is_refused(self):
+        for req in ({}, {"prompt": None}, {"prompt": ""}, {"prompt": "  \n\t "}, {"prompt": 5}, {"prompt": ["x"]}):
+            with self.subTest(req=req):
+                self.assertEqual(server.check(req), (None, "empty prompt"))
+
+    def test_the_fixed_format_is_accepted_when_asked_for_and_nothing_else_is(self):
+        job, why = server.check({"prompt": "x", "width": 720, "height": 480, "video_frames": 49, "output_format": "webm"})
+        self.assertEqual(why, "")
+        for key, value in (("width", 721), ("width", 719), ("height", 481), ("height", 720), ("video_frames", 48), ("video_frames", 50)):
+            with self.subTest(key=key, value=value):
+                job, why = server.check({"prompt": "x", key: value})
+                self.assertIsNone(job)
+                self.assertIn(f"{key} was {value}", why)
+                self.assertIn("720x480", why)
+                self.assertIn("49 frames", why)
+
+    def test_a_seed_must_be_an_integer(self):
+        for seed in ("5", 1.5, None, [1]):
+            with self.subTest(seed=seed):
+                self.assertEqual(server.check({"prompt": "x", "seed": seed}), (None, "seed must be an integer"))
+
+    def test_a_seed_from_zero_up_is_kept(self):
+        for seed in (0, 7, 2**32 + 5):
+            with self.subTest(seed=seed):
+                self.assertEqual(server.check({"prompt": "x", "seed": seed})[0]["seed"], seed)
+
+    def test_a_missing_or_negative_seed_becomes_a_new_random_one_each_time(self):
+        for req in ({}, {"seed": -1}, {"seed": -50}):
+            with self.subTest(req=req):
+                seeds = [server.check({"prompt": "x"} | req)[0]["seed"] for _ in range(30)]
+                self.assertTrue(all(isinstance(seed, int) and seed >= 0 for seed in seeds), seeds)
+                self.assertEqual(len(set(seeds)), 30, seeds)  # 30 draws from 2**32 values: a repeat would be a one-in-ten-million chance
+
 
 class ParameterTests(unittest.TestCase):
     def test_negative_prompt_and_guidance_reach_the_job(self):
@@ -152,6 +186,40 @@ class ParameterTests(unittest.TestCase):
                 job, why = server.check({"prompt": "x"} | req)
                 self.assertIsNone(job)
                 self.assertIn(word, why)
+
+    def accepted(self, **extra):
+        job, why = server.check({"prompt": "x"} | extra)
+        self.assertEqual(why, "")
+        return job
+
+    def refused(self, word, **extra):
+        job, why = server.check({"prompt": "x"} | extra)
+        self.assertIsNone(job)
+        self.assertIn(word, why)
+
+    def test_steps_run_from_1_to_50_and_default_to_50(self):
+        for steps in (1, 25, 50):
+            self.assertEqual(self.accepted(sample_params={"sample_steps": steps})["steps"], steps)
+        for params in ({}, None, {"guidance": {"txt_cfg": 4}}):
+            self.assertEqual(self.accepted(sample_params=params)["steps"], 50)
+        self.assertEqual(self.accepted()["steps"], 50)
+        for steps in (0, -1, 51, 10.0, "10", None):
+            with self.subTest(steps=steps):
+                self.refused("sample_steps", sample_params={"sample_steps": steps})
+
+    def test_guidance_runs_from_1_to_20_and_defaults_to_6(self):
+        for given, want in ((1, 1.0), (1.0, 1.0), (7.5, 7.5), (20, 20.0), (20.0, 20.0)):
+            with self.subTest(given=given):
+                self.assertEqual(self.accepted(sample_params={"guidance": {"txt_cfg": given}})["guidance"], want)
+        for params in ({}, {"sample_steps": 20}, {"guidance": None}, {"guidance": {}}):
+            self.assertEqual(self.accepted(sample_params=params)["guidance"], 6.0)
+        for given in (0.99, 20.01, 0, -3, None):
+            with self.subTest(given=given):
+                self.refused("txt_cfg", sample_params={"guidance": {"txt_cfg": given}})
+
+    def test_a_negative_prompt_may_have_2000_characters(self):
+        self.assertEqual(self.accepted(negative_prompt="n" * 2000)["negative"], "n" * 2000)
+        self.refused("negative_prompt", negative_prompt="n" * 2001)
 
 
 class ReportTests(unittest.TestCase):
@@ -250,6 +318,33 @@ class PictureTests(unittest.TestCase):
                     time.sleep(0.2)  # let the job end before the temp folder goes
         self.assertEqual(fake.job["image"], b64(png()))
 
+    def test_check_image_has_nothing_to_say_about_a_good_picture(self):
+        self.assertEqual(server.check_image(b64(png())), "")
+
+    def test_a_picture_of_8_mb_is_taken_and_a_byte_more_is_not(self):
+        limit, head = 8 * 1024 * 1024, png()[:24]  # only the header is read: the rest can be anything
+        self.assertEqual(server.check_image(b64(head + b"\0" * (limit - len(head)))), "")
+        for extra in (1, 3, 10_000):
+            with self.subTest(extra=extra):
+                self.assertIn("at most 8 MB", server.check_image(b64(head + b"\0" * (limit - len(head) + extra))))
+
+    def test_a_text_too_long_to_be_an_8_mb_picture_is_refused_for_its_size(self):
+        self.assertIn("at most 8 MB", server.check_image("!" * (3 * 8 * 1024 * 1024)))  # not decoded, so not \"not valid base64\"
+
+    def test_the_picture_must_be_exactly_720_wide_and_480_high(self):
+        for width, height in ((721, 480), (720, 481), (480, 720)):
+            with self.subTest(size=(width, height)):
+                why = server.check_image(b64(png(width, height)))
+                self.assertIn("720x480", why)
+                self.assertIn(f"({width}x{height} was sent)", why)
+
+    def test_a_header_that_stops_short_is_refused_as_not_a_png(self):
+        self.assertIn("png", server.check_image(b64(png()[:23])))
+
+    def test_characters_outside_base64_are_refused_even_where_they_could_be_dropped(self):
+        text = b64(png())
+        self.assertIn("base64", server.check_image(text[:100] + "!!!!" + text[100:]))
+
 
 class GenerateTests(unittest.TestCase):
     """generate.py without torch, diffusers or Pillow: which model a job uses and what it is given."""
@@ -317,7 +412,8 @@ class ApiTests(unittest.TestCase):
 
     def request(self, method, path, body=None):
         c = HTTPConnection("127.0.0.1", self.port, timeout=10)  # test client connects to loopback only; DevSkim: ignore DS162092
-        c.request(method, path, json.dumps(body) if body is not None else None, {"Content-Type": "application/json"})
+        data = body if isinstance(body, bytes) else json.dumps(body) if body is not None else None  # bytes go out as they are
+        c.request(method, path, data, {"Content-Type": "application/json"})
         r = c.getresponse()
         return r.status, r.getheader("Content-Type"), r.read()
 
@@ -487,6 +583,116 @@ class ApiTests(unittest.TestCase):
                 time.sleep(0.02)
         self.assertEqual(server.PROCS, {})
         self.assertEqual(list(self.tmp.iterdir()), [])
+
+    def test_a_process_that_cannot_start_ends_the_job_and_frees_the_server(self):
+        with patch.object(server.subprocess, "Popen", side_effect=OSError("no python here")):
+            jid = self.post_video()
+            job = self.wait_for(jid, "failed")
+            self.assertIn("no python here", job["error"])
+            self.assertEqual(self.request("GET", f"/sdcpp/v1/jobs/{jid}/result")[0], 404)
+            self.assertEqual(server.PROCS, {})
+            self.assertEqual(list(self.tmp.iterdir()), [])
+            again = self.post_video()  # not a 409: nothing is running any more
+            self.wait_for(again, "failed")
+
+    def test_a_job_file_that_cannot_be_written_ends_the_job_and_frees_the_server(self):
+        started = []
+        with patch.object(server.Path, "write_text", side_effect=OSError("disk full")), \
+                patch.object(server.subprocess, "Popen", lambda *a, **k: started.append(a)):
+            jid = self.post_video()
+            job = self.wait_for(jid, "failed")
+            self.assertIn("disk full", job["error"])
+            self.assertEqual(started, [])  # no process without its job file
+            again = self.post_video()
+            self.wait_for(again, "failed")
+
+    def test_a_job_that_ends_with_an_error_fails_even_if_a_video_was_left_behind(self):
+        with patch.object(server.subprocess, "Popen", FakeGenerate(rc=1, video=True)):
+            jid, job = self.make_video()
+        self.assertEqual(job, {"status": "failed", "error": "the generation process ended with code 1"})
+        self.assertEqual(self.request("GET", f"/sdcpp/v1/jobs/{jid}/result")[0], 404)
+        self.assertEqual(list(self.tmp.iterdir()), [])
+
+    def test_a_job_that_ends_cleanly_without_a_video_fails(self):
+        with patch.object(server.subprocess, "Popen", FakeGenerate(rc=0, video=False)):
+            jid, job = self.make_video()
+        self.assertEqual(job, {"status": "failed", "error": "the generation process ended with code 0"})
+        self.assertEqual(self.request("GET", f"/sdcpp/v1/jobs/{jid}/result")[0], 404)
+
+    def test_a_process_that_was_killed_is_reported_as_probably_out_of_memory(self):
+        for rc in (-9, 137):
+            with self.subTest(rc=rc), patch.object(server.subprocess, "Popen", FakeGenerate(rc=rc)):
+                _, job = self.make_video()
+                self.assertEqual(job["status"], "failed")
+                self.assertIn(f"ended with code {rc}", job["error"])
+                self.assertIn("out of memory", job["error"])
+
+    def test_other_exit_codes_do_not_blame_the_memory(self):
+        for rc in (1, 2, -11, 139):
+            with self.subTest(rc=rc), patch.object(server.subprocess, "Popen", FakeGenerate(rc=rc)):
+                _, job = self.make_video()
+                self.assertEqual(job, {"status": "failed", "error": f"the generation process ended with code {rc}"})
+
+    def test_the_error_generate_py_wrote_wins_over_the_memory_guess(self):
+        with patch.object(server.subprocess, "Popen", FakeGenerate(rc=-9, error="torch.OutOfMemoryError: CUDA out of memory")):
+            _, job = self.make_video()
+        self.assertEqual(job, {"status": "failed", "error": "torch.OutOfMemoryError: CUDA out of memory"})
+
+    def test_a_finished_job_tells_the_agent_what_it_got(self):
+        with patch.object(server.subprocess, "Popen", FakeGenerate()):
+            status, _, data = self.request("POST", "/sdcpp/v1/vid_gen", {"prompt": "x"})
+            self.assertEqual(status, 202)
+            jid = json.loads(data)["id"]
+            self.assertEqual(json.loads(data), {"id": jid, "poll_url": f"/sdcpp/v1/jobs/{jid}"})
+            self.wait_for(jid, "completed")
+        status, _, data = self.request("GET", f"/sdcpp/v1/jobs/{jid}")
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(data), {"status": "completed", "result": {"output_format": "webm", "frame_count": 49, "fps": 8,
+                                                                               "result_url": f"/sdcpp/v1/jobs/{jid}/result"}})
+
+    def test_the_service_says_what_it_can_make_and_does_not_know_other_jobs(self):
+        status, _, data = self.request("GET", "/sdcpp/v1/capabilities")
+        self.assertEqual((status, json.loads(data)), (200, {"supported_modes": ["vid_gen"], "model": {"stem": "CogVideoX-2b"}}))
+        self.assertEqual(self.request("GET", "/sdcpp/v1/jobs/" + "a" * 32)[0], 404)
+        self.assertEqual(self.request("GET", "/sdcpp/v1/elsewhere")[0], 404)
+
+    def test_a_body_that_is_not_a_json_object_gets_a_400_and_starts_nothing(self):
+        for body, why in ((b"{not json", "body is not JSON"), (b"\x80\x81\x82", "body is not JSON"),
+                          (b"[1, 2]", "body must be a JSON object"), (b'"a quiet forest"', "body must be a JSON object"),
+                          (b"", "empty prompt"), (b"{}", "empty prompt"), (b'{"prompt": 5}', "empty prompt")):
+            with self.subTest(body=body):
+                status, ctype, data = self.request("POST", "/sdcpp/v1/vid_gen", body)
+                self.assertEqual((status, ctype, json.loads(data)), (400, "application/json", {"error": why}))
+        self.assertEqual((server.JOBS, server.PROCS), ({}, {}))
+
+    def test_a_post_without_a_content_length_is_an_empty_request_and_does_not_hang(self):
+        s = socket.socket()
+        s.settimeout(3)
+        s.connect(("127.0.0.1", self.port))  # test uses a loopback socket; DevSkim: ignore DS162092
+        self.addCleanup(s.close)
+        s.sendall(b"POST /sdcpp/v1/vid_gen HTTP/1.0\r\nHost: x\r\n\r\n")
+        reply = s.makefile("rb").read()  # the server closes the connection after its answer
+        self.assertTrue(reply.startswith(b"HTTP/1.0 400 "), reply)
+        self.assertIn(b"empty prompt", reply)
+
+    def test_only_the_cancel_route_cancels_a_job(self):
+        gate = threading.Event()
+        with patch.object(server.subprocess, "Popen", FakeGenerate(gate=gate)):
+            jid = self.post_video()
+            for path in (f"/sdcpp/v1/jobs/{jid}", f"/sdcpp/v1/jobs/{jid}/status", f"/sdcpp/v1/jobs/{jid}/cancelled",
+                         f"/sdcpp/v2/jobs/{jid}/cancel", f"/other/{jid}/cancel", "/sdcpp/v1/jobs/cancel", "/sdcpp/v1/jobs//cancel"):
+                with self.subTest(path=path):
+                    self.assertEqual(self.request("POST", path)[0], 404)
+                    self.assertEqual(json.loads(self.request("GET", f"/sdcpp/v1/jobs/{jid}")[2]), {"status": "running"})  # not asked to stop
+            self.assertEqual(self.request("POST", f"/sdcpp/v1/jobs/{jid}/cancel")[0], 200)
+            self.wait_for(jid, "cancelled")
+
+    def test_a_video_that_vanished_from_the_temp_folder_does_not_stop_the_next_job(self):
+        with patch.object(server.subprocess, "Popen", FakeGenerate()):
+            ids = [self.make_video(f"v{i}")[0] for i in range(4)]
+            (self.tmp / f"{ids[0]}.webm").unlink()  # a temp-folder cleaner took it
+            self.wait_for(self.post_video(), "completed")  # this one drops the first job, whose file is already gone
+        self.assertEqual(self.request("GET", f"/sdcpp/v1/jobs/{ids[0]}")[0], 404)
 
     def test_cancel_of_an_unknown_job_is_a_404(self):
         self.assertEqual(self.request("POST", "/sdcpp/v1/jobs/nope/cancel")[0], 404)
