@@ -150,7 +150,7 @@ class CheckTests(unittest.TestCase):
                 self.assertIn("49 frames", why)
 
     def test_a_seed_must_be_an_integer(self):
-        for seed in ("5", 1.5, None, [1]):
+        for seed in ("5", 1.5, None, [1], True, False):
             with self.subTest(seed=seed):
                 self.assertEqual(server.check({"prompt": "x", "seed": seed}), (None, "seed must be an integer"))
 

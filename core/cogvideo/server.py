@@ -147,7 +147,7 @@ def check(req: dict) -> tuple[dict | None, str]:
     if isinstance(guidance, bool) or not isinstance(guidance, (int, float)) or not MIN_GUIDANCE <= guidance <= MAX_GUIDANCE:
         return None, f"guidance.txt_cfg must be a number from {MIN_GUIDANCE} to {MAX_GUIDANCE}"
     seed = req.get("seed", -1)
-    if not isinstance(seed, int):
+    if isinstance(seed, bool) or not isinstance(seed, int):
         return None, "seed must be an integer"
     job = {"prompt": prompt.strip(), "negative": negative.strip(), "guidance": float(guidance), "steps": steps,
            "seed": seed if seed >= 0 else secrets.randbelow(2**32)}
