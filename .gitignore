@@ -23,5 +23,6 @@ sdmodels/
 /.obsidian/
 /.vault/
 
-# results of tools/mut_module.py --out
+# coverage data and results of tools/mut_module.py --out
+.coverage
 mutation-*.json
