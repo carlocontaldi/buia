@@ -420,7 +420,8 @@ async def fetch_tree(repo):
         raise HTTPException(403, f"{repo} is gated or private: set HF_TOKEN in .env")
     if r.status_code == 404:
         raise HTTPException(404, f"{repo} not found on Hugging Face")
-    r.raise_for_status()
+    if not r.is_success:
+        raise HTTPException(502, f"Hugging Face answered {r.status_code}")
     return [it for it in r.json() if it.get("type") == "file"]
 
 async def repo_tree(repo):
