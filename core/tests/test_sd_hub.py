@@ -168,6 +168,12 @@ class RepoTreeTests(HubCase):
         self.hub.down = True
         await self.raises(502, self.sd.fetch_tree("o/r"), "Hugging Face unreachable")
 
+    async def test_a_failing_hub_is_a_502_not_an_unhandled_error(self):
+        for code in (429, 500, 503):
+            with self.subTest(code=code):
+                self.hub.status["tree"] = code
+                await self.raises(502, self.sd.fetch_tree("o/r"), str(code))
+
     async def test_redirects_are_followed_by_every_hub_call(self):
         self.hub.redirect = {"tree", "info", "file"}
         raw = json.dumps(fake_header("sd15")).encode()
