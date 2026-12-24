@@ -1,9 +1,13 @@
-"""sdmodels.py: the fit verdict, flag parsing, checkpoint numbers, custom-model validation and the files the custom list is saved to.
+"""sdmodels.py: the fit verdict and the GPU memory it is measured against, flag parsing, checkpoint numbers, custom models (their files, their
+validation and the list they are saved to) and the server restart.
 Run: python -m unittest discover -s tests"""
 import copy
 import json
 import os
+import subprocess  # nosec B404
+import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -58,6 +62,76 @@ class SdFitTests(unittest.TestCase):
             with self.subTest(over=over):
                 self.assertIn(f"about {gb} GB would move to RAM", self.fit(10000 + over, ram=1536 + over)["reason"])
                 self.assertIn(f"short by about {gb} GB", self.fit(10000 + over + 1000, ram=1536 + 1000)["reason"])
+
+    # GPU memory: GPU_VRAM_MB, else nvidia-smi
+    def vram(self, env=None, prints="", code=0, error=None):
+        """(vram_mb() before anything is cached, the programs it started). nvidia-smi is a Python one-liner run by the real
+        subprocess.run with the module's own options (except a longer time limit), so the output has to be captured."""
+        real, started = subprocess.run, []
+        def run(cmd, **kw):
+            started.append(cmd[0])
+            if error:
+                raise error
+            kw["timeout"] = 60  # a loaded machine can take more than 5 s to start Python
+            return real([sys.executable, "-c", f"import sys; sys.stdout.write({prints!r}); sys.exit({code})"], **kw)
+        with mock.patch.dict(os.environ), mock.patch.object(self.sd, "_VRAM", None), mock.patch.object(self.sd.subprocess, "run", run):
+            os.environ.pop("GPU_VRAM_MB", None)
+            if env is not None:
+                os.environ["GPU_VRAM_MB"] = env
+            return asyncio.run(self.sd.vram_mb()), started
+
+    def test_gpu_vram_mb_is_used_without_starting_nvidia_smi(self):
+        self.assertEqual(self.vram(env="6000", prints="8192\n"), (6000, []))
+
+    def test_nvidia_smi_is_asked_when_gpu_vram_mb_gives_no_size(self):
+        for env in (None, "", "0", "lots"):
+            with self.subTest(env=env):
+                self.assertEqual(self.vram(env=env, prints="8192\n"), (8192, ["nvidia-smi"]))
+
+    def test_with_two_gpus_the_first_one_counts(self):  # the flags put the model on cuda0
+        self.assertEqual(self.vram(prints="8192\n24576\n")[0], 8192)
+
+    def test_vram_is_0_when_nvidia_smi_cannot_tell(self):
+        for case in ({"error": FileNotFoundError()}, {"error": subprocess.TimeoutExpired("nvidia-smi", 5)}, {"prints": ""},
+                     {"prints": "NVIDIA-SMI has failed\n", "code": 9}):
+            with self.subTest(**case):
+                self.assertEqual(self.vram(**case)[0], 0)
+
+    # the fit of a whole model
+    def fit_for(self, p, sizes, vram=24000):
+        with mock.patch.object(self.sd, "_VRAM", vram), mock.patch.object(self.sd, "read_ram_mb", lambda: None):
+            return asyncio.run(self.sd.fit_for(p, sizes))
+
+    def test_a_model_that_is_not_streamed_is_measured_by_its_file_size(self):
+        p = self.sd.make_custom("o/r", "mine.safetensors", "sdxl")  # no header numbers, and the SDXL flags do not stream
+        t = self.sd.TEMPLATES["sdxl"]
+        r = self.fit_for(p, [4000 * MB])
+        self.assertEqual((r["need_mb"], r["source"], r["basis"]), (4000 + t["resident_mb"], "file size", t["basis"]))
+        self.assertIsNone(self.fit_for(p, [None]))  # size unknown
+        self.assertIsNone(self.fit_for(p, [4000 * MB], vram=0))  # GPU unknown
+
+    def test_cogvideox_adds_its_compute_buffer_to_the_transformer_and_vae(self):
+        p = self.sd.preset("cogvideox-2b")
+        weights = {"transformer/diffusion_pytorch_model.safetensors": 3000, "vae/diffusion_pytorch_model.safetensors": 400}
+        r = self.fit_for(p, [weights.get(f[1], 5000) * MB for f in p["files"]])
+        self.assertEqual(r["need_mb"], 3400 + self.sd.TEMPLATES["cogvideox-2b"]["resident_mb"])
+        self.assertNotIn("source", r)
+        self.assertIsNone(self.fit_for(p, [None] * len(p["files"])))
+
+    def test_a_streamed_model_names_no_size_source(self):
+        p = self.sd.preset("z-image-turbo")
+        self.assertNotIn("source", self.fit_for(p, [None] * len(p["files"])))
+
+    # restart
+    def test_a_restart_moves_the_time_forward_even_when_it_is_already_ahead_of_the_clock(self):
+        f = self.sd.SD_DIR / "active-video.args"
+        f.write_text("--steps 8\n", encoding="utf-8")
+        self.addCleanup(f.unlink)
+        ahead = int(time.time()) + 3600
+        os.utime(f, (ahead, ahead))
+        self.sd.restart_server("video")
+        self.assertGreater(f.stat().st_mtime, ahead)  # sd-run.sh restarts on a new time only
+        self.assertEqual(f.read_text(encoding="utf-8"), "--steps 8\n")
 
     # flags
     def test_max_vram_flag(self):
@@ -228,6 +302,15 @@ class SdFitTests(unittest.TestCase):
     # custom models
     def valid(self):
         return self.sd.make_custom("city96/FLUX.1-schnell-gguf", "flux1-schnell-Q4_K_S.gguf", "flux1-schnell")
+
+    def test_the_repo_file_takes_the_place_of_the_model_file_of_its_family(self):
+        for fam, flag in (("z-image-turbo", "--diffusion-model"), ("wan21-t2v-1.3b", "--diffusion-model"),
+                          ("wan22-ti2v-5b", "--diffusion-model"), ("flux1-schnell", "--diffusion-model"), ("sdxl", "-m"), ("sd15", "-m")):
+            with self.subTest(family=fam):
+                p = self.sd.make_custom("o/r", "dir/mine.gguf", fam)
+                self.assertEqual(self.sd.arg_value(p["args"], flag), f"/models/custom/{p['id']}/mine.gguf")
+                self.assertEqual(p["files"][0][:2], ("o/r", "dir/mine.gguf"))
+                self.assertEqual(p["files"][1:], self.sd.base(fam)["files"][1:])  # the companion files stay
 
     def test_a_valid_custom_model_and_each_way_it_can_be_wrong(self):
         sd = self.sd
