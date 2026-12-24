@@ -530,7 +530,9 @@ python tools/mut_module.py core/agent/auth.py test_auth.py,test_video_api.py --j
 ```
 
 The unmutated copy runs first and must pass with every test running: a test file that skips itself (a missing package,
-or a Linux-only test on Windows; add `--allow-skips` for the latter) would otherwise make every mutant survive. `--lines
+or a Linux-only test on Windows; add `--allow-skips` for the latter) would otherwise make every mutant survive. A control
+run that fails names the test and its error, and one still going after 15 minutes (or `--timeout`) is stopped and shows
+where each thread was. `--lines
 A-B` and `--limit N` narrow the run. `--covered mutation-cov.json` skips lines no test executes (`pip install coverage`,
 then, from the repository root, `coverage run --source=core -m unittest discover -s core/tests` and
 `coverage json -o mutation-cov.json`). `--only mutation-auth.json`

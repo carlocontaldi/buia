@@ -6,12 +6,14 @@ A mutant is KILLED when a test fails or errors, TIMEOUT when the tests hang (cou
 still passes: that is a line the tests do not pin down (or an equivalent change, such as a timeout value).
 The unmutated copies run first, all at once (with --jobs N that is N copies, as many as will run the mutants) and every one
 must pass with at least one test run and none skipped (--allow-skips for the tests that skip on your OS): a missing package
-would make every mutant "survive", and a test that only fails under that load would make every mutant "killed".
+would make every mutant "survive", and a test that only fails under that load would make every mutant "killed". A control run that
+fails names the test and shows its error; one that hangs shows every thread's stack.
 Options:
   --lines A-B       only mutate lines A to B          --limit N       stop after N mutants
   --covered FILE    coverage.py JSON (`coverage json`) or a JSON list of line numbers: skip lines no test runs
   --only FILE       rerun the survivors/timeouts of an earlier --out file (ignores --lines)
-  --jobs N          mutants run in parallel, one scratch copy each     --timeout S   per mutant, default 3x the control run + 10
+  --jobs N          mutants run in parallel, one scratch copy each
+  --timeout S       per mutant (default 3x the control run + 10) and, when given, per control run (default 900)
   --out FILE        JSON result, rewritten every 25 mutants (relative to the current folder)
 Kinds: cmp (== != < <= > >= is in), bool (and/or), not (drop `not`), bin (+ - * / // % ** << >> & |), int+ / int- (a number
 plus or minus one), boolc (True/False), ret (return value -> None). Annotations are left alone (Python 3.14 does not evaluate
@@ -19,6 +21,7 @@ them, 3.13 does, so the score would depend on the interpreter); this includes an
 fields of a pydantic model. The target and the test files must exist in the repo."""
 import argparse
 import ast
+import faulthandler
 import json
 import os
 import queue
@@ -35,6 +38,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 SKIP_FOLDERS = {".git", "__pycache__", "node_modules", "sdcpp", "sdmodels", "chats", "generated", "memory", "inputs"}
 SAVE_EVERY = 25
+CONTROL_TIMEOUT = 900  # seconds an unmutated copy may take before it counts as hung
+STACK_LINES = 150
 
 CMP = {ast.Eq: ast.NotEq, ast.NotEq: ast.Eq, ast.Lt: ast.GtE, ast.LtE: ast.Gt, ast.Gt: ast.LtE, ast.GtE: ast.Lt,
        ast.Is: ast.IsNot, ast.IsNot: ast.Is, ast.In: ast.NotIn, ast.NotIn: ast.In}
@@ -151,31 +156,42 @@ def copy_repo(dest):
 
 
 def run_tests(core, names, timeout):
-    """Run the test modules in a fresh interpreter inside one scratch copy: (status, tests run, skipped, seconds)."""
+    """Run the test modules in a fresh interpreter inside one scratch copy: (status, tests run, skipped, seconds, why).
+    why: the failing test and the end of its traceback, or the threads' stacks of a run that hung."""
     env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
-    cmd = [sys.executable, str(Path(core).parent / "tools" / Path(__file__).name), "--run-driver", *names]
+    cmd = [sys.executable, str(Path(core).parent / "tools" / Path(__file__).name), "--run-driver", str(max(timeout - 30, timeout * 0.6)), *names]
     start = time.time()
     try:
         # cmd is this interpreter, this script and test module names read from core/tests; env is this process's own
         done = subprocess.run(  # nosec B603  # nosemgrep: dangerous-subprocess-use-audit
             cmd, cwd=core, env=env, capture_output=True, text=True, timeout=timeout, check=False)  # nosemgrep: dangerous-subprocess-use-tainted-env-args
-    except subprocess.TimeoutExpired:
-        return "timeout", 0, 0, time.time() - start
+    except subprocess.TimeoutExpired as e:
+        return "timeout", 0, 0, time.time() - start, stacks(e.stderr)
     ran = skipped = 0
-    for line in done.stdout.splitlines():
+    why = []
+    lines = done.stdout.splitlines()
+    for i, line in enumerate(lines):
         parts = line.split()
         if len(parts) == 3 and parts[0] == "DRIVER" and parts[1].isdigit() and parts[2].isdigit():
             ran, skipped = int(parts[1]), int(parts[2])
-    return ("survived" if done.returncode == 0 else "killed"), ran, skipped, time.time() - start
+            why = lines[i + 1:]
+    return ("survived" if done.returncode == 0 else "killed"), ran, skipped, time.time() - start, "\n".join(why)
 
 
-def run_controls(copies, names):
-    """The unmutated copies run at the same time: (status, tests run, skipped, seconds) of each. With --jobs N the mutants run N at a
+def stacks(stderr):
+    """The stacks the driver dumped shortly before it was stopped (bytes on POSIX, text on Windows)."""
+    text = stderr.decode("utf-8", "replace") if isinstance(stderr, bytes) else stderr or ""
+    start = text.rfind("Timeout (")
+    return "\n".join(text[max(start, 0):].splitlines()[:STACK_LINES])
+
+
+def run_controls(copies, names, timeout):
+    """The unmutated copies run at the same time: what run_tests returns for each. With --jobs N the mutants run N at a
     time, so the control does too, and a test that only fails under that load stops the run here instead of counting as a kill."""
-    found = [("error", 0, 0, 0.0)] * len(copies)
+    found = [("error", 0, 0, 0.0, "")] * len(copies)
 
     def one(n):
-        found[n] = run_tests(os.path.join(copies[n], "core"), names, 3600)
+        found[n] = run_tests(os.path.join(copies[n], "core"), names, timeout)
 
     threads = [threading.Thread(target=one, args=(n,)) for n in range(len(copies))]
     for t in threads:
@@ -185,13 +201,20 @@ def run_controls(copies, names):
     return found
 
 
-def driver(names):
-    """Inside the scratch copy: run the named test modules, stop at the first failure, print `DRIVER <ran> <skipped>`."""
+def driver(names, dump_after=0):
+    """Inside the scratch copy: run the named test modules, stop at the first failure, print `DRIVER <ran> <skipped>` and then
+    what failed. A run still going after dump_after seconds writes every thread's stack to stderr."""
+    if dump_after:
+        faulthandler.dump_traceback_later(dump_after)
     sys.path.insert(0, "tests")
     suite = unittest.defaultTestLoader.loadTestsFromNames(names)
     with open(os.devnull, "w", encoding="utf-8") as devnull:
         result = unittest.TextTestRunner(stream=devnull, failfast=True).run(suite)
     print(f"DRIVER {result.testsRun} {len(result.skipped)}")
+    for test, trace in result.errors + result.failures:
+        print(f"FAILED {test.id()}")
+        print("\n".join(trace.strip().splitlines()[-12:]))
+    sys.stdout.flush()  # a thread that keeps the process alive must not take this with it
     return 0 if result.wasSuccessful() else 1
 
 
@@ -267,11 +290,14 @@ def run_all(args, names, target_rel, sources, mutants, out):
             dest = os.path.join(scratch, f"job{n}")
             copy_repo(dest)
             copies.append(dest)
-        controls = run_controls(copies, names)
-        for n, (status, ran, skipped, seconds) in enumerate(controls):
+        controls = run_controls(copies, names, args.timeout or CONTROL_TIMEOUT)
+        for n, (status, ran, skipped, seconds, why) in enumerate(controls):
             label = f" {n + 1}/{len(controls)}" if len(controls) > 1 else ""
             print(f"control run{label}: {status}, {ran} tests, {skipped} skipped, {seconds:.1f} s")
-        if any(status != "survived" or ran == 0 or (skipped and not args.allow_skips) for status, ran, skipped, _ in controls):
+            for line in why.splitlines():
+                print(f"    {line}")
+        sys.stdout.flush()
+        if any(status != "survived" or ran == 0 or (skipped and not args.allow_skips) for status, ran, skipped, _, _ in controls):
             sys.exit("the unmutated copy must pass with at least one test run and none skipped (--allow-skips); "
                      "install the agent requirements (fastapi, httpx) and check the test names"
                      + ("; with --jobs, the copies run at once, so a test that fails only under that load has to be fixed "
@@ -297,7 +323,7 @@ def run_all(args, names, target_rel, sources, mutants, out):
                 apply()
                 Path(target).write_text(ast.unparse(local) + "\n", encoding="utf-8")
                 undo()
-                state, _, _, took = run_tests(core, names, timeout)
+                state, _, _, took, _ = run_tests(core, names, timeout)
                 if state == "timeout" and retry is not None:
                     retry.put(by_id[mid])  # judged after the parallel runs, alone
                     continue
@@ -325,7 +351,7 @@ def run_all(args, names, target_rel, sources, mutants, out):
 
 def main():
     if len(sys.argv) > 2 and sys.argv[1] == "--run-driver":
-        return driver(sys.argv[2:])
+        return driver(sys.argv[3:], float(sys.argv[2]))
     ap = argparse.ArgumentParser(description="Mutation testing for one module of buia (see the top of this file).")
     ap.add_argument("target", help="the module to mutate, e.g. core/agent/auth.py")
     ap.add_argument("tests", help="comma-separated test files of core/tests, e.g. test_auth.py,test_video_api.py")

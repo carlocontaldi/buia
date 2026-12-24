@@ -149,7 +149,9 @@ class DriverTests(unittest.TestCase):
         with contextlib.redirect_stdout(shown):
             code = mut.driver(["test_two"])
         self.assertEqual(code, 1)
-        self.assertEqual(shown.getvalue().strip(), "DRIVER 1 0")
+        lines = shown.getvalue().splitlines()
+        self.assertEqual(lines[:2], ["DRIVER 1 0", "FAILED test_two.T.test_a"])
+        self.assertEqual(lines[-1], "AssertionError: a")
 
 
 class RunTests(unittest.TestCase):
@@ -279,6 +281,20 @@ class RunTests(unittest.TestCase):
         self.assertNotEqual(failed.returncode, 0)
         self.assertFalse((self.repo / "r.json").exists())
 
+    def test_a_control_that_fails_names_the_test_and_shows_its_error(self):
+        self.write_tests(STRONG.replace("calc.double(4), 8", "calc.double(4), 9"))
+        shown = self.run_tool("core/agent/calc.py", "test_calc.py").stdout
+        self.assertIn("    FAILED test_calc.T.test_double", shown)
+        self.assertIn("    AssertionError: 8 != 9", shown)
+
+    def test_a_control_that_hangs_is_stopped_after_the_timeout_and_shows_where_it_was(self):
+        self.write_tests("import time\nimport unittest\n\n\nclass T(unittest.TestCase):\n"
+                         "    def test_stuck(self):\n        time.sleep(120)\n")
+        hung = self.run_tool("core/agent/calc.py", "test_calc.py", "--timeout", "10")
+        self.assertIn("control run: timeout", hung.stdout)
+        self.assertIn("in test_stuck", hung.stdout)
+        self.assertIn("must pass", hung.stderr)
+
     def test_a_target_typed_through_another_name_for_the_repo_is_found(self):
         # on Windows the runner's temp folder has an 8.3 short name (RUNNER~1) that resolves to a different spelling
         alias = self.repo.parent / (self.repo.name + "-alias")
@@ -330,7 +346,7 @@ class TimeoutRetryTests(unittest.TestCase):
     def fake_run(self, core, names, timeout):
         text = (Path(core) / "agent" / "calc.py").read_text(encoding="utf-8")
         if text == CALC:
-            return "survived", 3, 0, 1.0
+            return "survived", 3, 0, 1.0, ""
         with self.lock:
             self.calls[text] = self.calls.get(text, 0) + 1
             attempt = self.calls[text]
@@ -340,11 +356,11 @@ class TimeoutRetryTests(unittest.TestCase):
         with self.lock:
             self.active -= 1
         if "x + 2" in text:  # a real hang: times out every time
-            return "timeout", 0, 0, timeout
+            return "timeout", 0, 0, timeout, ""
         if attempt == 1:
-            return "timeout", 0, 0, timeout
+            return "timeout", 0, 0, timeout, ""
         self.alone.append(others == 0)
-        return "killed", 3, 0, 0.1
+        return "killed", 3, 0, 0.1, ""
 
     def run_it(self, jobs):
         sources = {"core/agent/calc.py": self.repo / "core" / "agent" / "calc.py"}
@@ -374,9 +390,9 @@ class TimeoutRetryTests(unittest.TestCase):
 
         def fake(core, names, timeout):
             if (Path(core) / "agent" / "calc.py").read_text(encoding="utf-8") == CALC:
-                return "survived", 3, 0, seconds[Path(core).parent.name]
+                return "survived", 3, 0, seconds[Path(core).parent.name], ""
             timeouts.append(timeout)
-            return "killed", 3, 0, 0.1
+            return "killed", 3, 0, 0.1, ""
 
         sources = {"core/agent/calc.py": self.repo / "core" / "agent" / "calc.py"}
         mutants = mut.enumerate_mutants(ast.parse(CALC))
