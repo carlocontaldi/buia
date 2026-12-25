@@ -311,6 +311,30 @@ class SdFitTests(unittest.TestCase):
                 self.assertEqual(self.sd.arg_value(p["args"], flag), f"/models/custom/{p['id']}/mine.gguf")
                 self.assertEqual(p["files"][0][:2], ("o/r", "dir/mine.gguf"))
                 self.assertEqual(p["files"][1:], self.sd.base(fam)["files"][1:])  # the companion files stay
+                self.assertEqual(p["name"], "r (mine.gguf)")  # repo and file name, without the owner or the folders
+
+    def test_owner_and_repo_names_are_at_most_96_characters(self):
+        self.assertTrue(self.sd.valid_repo("o" * 96 + "/" + "r" * 96))
+        for repo in ("o" * 97 + "/r", "o/" + "r" * 97):
+            with self.subTest(repo=repo):
+                self.assertFalse(self.sd.valid_repo(repo))
+
+    def test_a_destination_outside_the_models_folder_is_refused(self):
+        entry = self.valid()
+        with mock.patch.object(self.sd, "inside_sd", return_value=False):
+            self.assertFalse(self.sd.custom_ok(entry))
+
+    def test_a_path_that_cannot_be_resolved_is_not_inside_the_models_folder(self):
+        for error in (OSError, RuntimeError):  # RuntimeError: how Python 3.12 reports a symlink loop
+            with self.subTest(error=error.__name__):
+                self.assertFalse(self.sd.inside_sd(mock.Mock(**{"resolve.side_effect": error})))
+
+    def test_saving_the_custom_list_creates_the_models_folder_and_its_parents(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp) / "data" / "sdmodels"
+            with mock.patch.object(self.sd, "SD_DIR", folder), mock.patch.object(self.sd, "CUSTOM_FILE", folder / "custom.json"):
+                self.sd.save_custom()
+                self.assertTrue((folder / "custom.json").is_file())
 
     def test_a_valid_custom_model_and_each_way_it_can_be_wrong(self):
         sd = self.sd
