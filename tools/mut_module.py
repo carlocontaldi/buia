@@ -4,6 +4,9 @@ Run it from anywhere inside the repo, in an environment that has the agent's req
 A mutant is KILLED when a test fails or errors, TIMEOUT when the tests hang (counted as killed; a mutant that times out while
 --jobs run in parallel is tried once more alone, because a loaded machine can be slow), SURVIVED when every test
 still passes: that is a line the tests do not pin down (or an equivalent change, such as a timeout value).
+NO-PORTS is not a verdict: the tests found no free port (WinError 10048, or a hang in the socketpair Windows builds on two
+loopback connections). Such a mutant is tried once more alone after the ports are free again; if it fails the same way it is left
+out of the score. Only an error that names the port is recognised.
 The unmutated copies run first, all at once (with --jobs N that is N copies, as many as will run the mutants) and every one
 must pass with at least one test run and none skipped (--allow-skips for the tests that skip on your OS): a missing package
 would make every mutant "survive", and a test that only fails under that load would make every mutant "killed". A control run that
@@ -11,7 +14,9 @@ fails names the test and shows its error; one that hangs shows every thread's st
 Options:
   --lines A-B       only mutate lines A to B          --limit N       stop after N mutants
   --covered FILE    coverage.py JSON (`coverage json`) or a JSON list of line numbers: skip lines no test runs
-  --only FILE       rerun the survivors/timeouts of an earlier --out file (ignores --lines)
+  --only FILE       rerun what an earlier --out file did not record as killed (ignores --lines and --covered); the score and
+                    --out cover the whole earlier run. A mutant is found again while its statement and the names of the
+                    functions and classes around it are unchanged; the others are counted as not found
   --jobs N          mutants run in parallel, one scratch copy each
   --timeout S       per mutant (default 3x the control run + 10) and, when given, per control run (default 900)
   --out FILE        JSON result, rewritten every 25 mutants (relative to the current folder)
@@ -21,7 +26,9 @@ them, 3.13 does, so the score would depend on the interpreter); this includes an
 fields of a pydantic model. The target and the test files must exist in the repo."""
 import argparse
 import ast
+import copy
 import faulthandler
+import hashlib
 import json
 import os
 import queue
@@ -40,6 +47,7 @@ SKIP_FOLDERS = {".git", "__pycache__", "node_modules", "sdcpp", "sdmodels", "cha
 SAVE_EVERY = 25
 CONTROL_TIMEOUT = 900  # seconds an unmutated copy may take before it counts as hung
 STACK_LINES = 150
+PORT_WAIT = 120  # seconds Windows keeps the port of a closed connection (TIME_WAIT) before it can be used again
 
 CMP = {ast.Eq: ast.NotEq, ast.NotEq: ast.Eq, ast.Lt: ast.GtE, ast.LtE: ast.Gt, ast.Gt: ast.LtE, ast.GtE: ast.Lt,
        ast.Is: ast.IsNot, ast.IsNot: ast.Is, ast.In: ast.NotIn, ast.NotIn: ast.In}
@@ -120,6 +128,71 @@ def enumerate_mutants(tree):
     return result
 
 
+def header(statement):
+    """The statement's own code, as ast.unparse writes it, without the statements nested in it."""
+    bare = copy.copy(statement)
+    for field in ("body", "orelse", "finalbody", "handlers", "cases"):
+        if isinstance(getattr(bare, field, None), list):
+            setattr(bare, field, [])
+    return ast.unparse(bare)
+
+
+def mutant_keys(tree, mutants):
+    """{id: key}: what finds a mutant again in an edited source, where its id (a position in ast.walk) has moved. A key holds
+    the change, the functions and classes around it, its statement and which one it is among identical ones, in source order."""
+    nodes = list(ast.walk(tree))
+    where = {}
+
+    def visit(node, scope, statement):
+        if isinstance(node, (ast.stmt, ast.excepthandler, ast.match_case)):
+            statement = node
+        where[id(node)] = (scope, statement)
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            scope = f"{scope}.{node.name}"
+        for child in ast.iter_child_nodes(node):
+            visit(child, scope, statement)
+
+    visit(tree, "", None)
+    same = {}
+    for mid, _, kind, desc, *_ in mutants:
+        node = nodes[int(mid.split(":")[0])]
+        scope, statement = where[id(node)]
+        place = (node.lineno, node.col_offset, node.end_lineno, node.end_col_offset)
+        same.setdefault((scope, header(statement), kind, desc), []).append((place, mid))
+    keys = {}
+    for what, group in same.items():
+        for n, (_, mid) in enumerate(sorted(group)):
+            keys[mid] = hashlib.sha256(json.dumps([*what, n, len(group)]).encode()).hexdigest()[:16]
+    return keys
+
+
+def match_earlier(entries, mutants, keys):
+    """The entries of an earlier --out file placed on today's mutants ({id: entry}), and those with no mutant left."""
+    by_key = {keys[m[0]]: m for m in mutants}
+    by_id = {m[0]: m for m in mutants}
+    found, gone = {}, []
+    for entry in entries:
+        if "key" in entry:
+            m = by_key.get(entry["key"])
+        else:  # a file without keys: its id is trusted only if it still is the same change on the same line
+            m = by_id.get(entry["id"])
+            if m is not None and m[1:4] != (entry["line"], entry["kind"], entry["desc"]):
+                m = None
+        if m is None:
+            gone.append(entry)
+        else:
+            found[m[0]] = dict(entry, id=m[0], line=m[1], key=keys[m[0]])
+    return found, gone
+
+
+def gone_note(gone, earlier):
+    survivors = [m for m in gone if m["status"] != "killed"]
+    lines = ", ".join(str(n) for n in sorted({m["line"] for m in survivors}))
+    return (f"not found in the source any more: {len(gone)} of {len(gone) + len(earlier)} mutants of the earlier run (the source "
+            f"changed there), {len(survivors)} of them survivors" + (f" (old lines {lines})" if survivors else "")
+            + "; judge the new code with --lines")
+
+
 def line_range(text):
     try:
         a, b = text.split("-")
@@ -166,7 +239,9 @@ def run_tests(core, names, timeout):
         done = subprocess.run(  # nosec B603  # nosemgrep: dangerous-subprocess-use-audit
             cmd, cwd=core, env=env, capture_output=True, text=True, timeout=timeout, check=False)  # nosemgrep: dangerous-subprocess-use-tainted-env-args
     except subprocess.TimeoutExpired as e:
-        return "timeout", 0, 0, time.time() - start, stacks(e.stderr)
+        # bytes on POSIX, text on Windows
+        err = e.stderr.decode("utf-8", "replace") if isinstance(e.stderr, bytes) else e.stderr or ""
+        return ("no-ports" if out_of_ports(err) else "timeout"), 0, 0, time.time() - start, stacks(err)
     ran = skipped = 0
     why = []
     lines = done.stdout.splitlines()
@@ -175,12 +250,19 @@ def run_tests(core, names, timeout):
         if len(parts) == 3 and parts[0] == "DRIVER" and parts[1].isdigit() and parts[2].isdigit():
             ran, skipped = int(parts[1]), int(parts[2])
             why = lines[i + 1:]
-    return ("survived" if done.returncode == 0 else "killed"), ran, skipped, time.time() - start, "\n".join(why)
+    why = "\n".join(why)
+    status = "survived" if done.returncode == 0 else "no-ports" if out_of_ports(why) else "killed"
+    return status, ran, skipped, time.time() - start, why
 
 
-def stacks(stderr):
-    """The stacks the driver dumped shortly before it was stopped (bytes on POSIX, text on Windows)."""
-    text = stderr.decode("utf-8", "replace") if isinstance(stderr, bytes) else stderr or ""
+def out_of_ports(text):
+    """Whether a run failed or hung for lack of a free port, which says nothing about the code. connect() then fails with
+    WinError 10048; where asyncio makes a socketpair out of two loopback connections (Windows), it hangs in accept() instead."""
+    return "WinError 10048" in text or "_fallback_socketpair" in text
+
+
+def stacks(text):
+    """The stacks the driver dumped shortly before it was stopped."""
     start = text.rfind("Timeout (")
     return "\n".join(text[max(start, 0):].splitlines()[:STACK_LINES])
 
@@ -228,17 +310,24 @@ def save(path, target_rel, tests, done):
     os.replace(tmp, path)
 
 
-def report(target_rel, done):
+def report(target_rel, results, rerun, gone):
+    """The score of results; rerun is what this run tried again of an earlier one (empty without --only)."""
     counts = {}
-    for m in done.values():
+    for m in results.values():
         counts[m["status"]] = counts.get(m["status"], 0) + 1
-    total = len(done)
+    total, unjudged = len(results), counts.get("no-ports", 0)
     caught = counts.get("killed", 0) + counts.get("timeout", 0)
-    print(f"\n{target_rel}: {total} mutants, {caught} caught ({counts.get('killed', 0)} killed, {counts.get('timeout', 0)} timeout), "
-          f"{counts.get('survived', 0)} survived" + (f", score {100 * caught // total}%" if total else ""))
-    for m in sorted(done.values(), key=lambda m: (m["line"], m["id"])):
+    print()
+    if rerun:
+        print(f"rerun: {sum(m['status'] in ('killed', 'timeout') for m in rerun.values())} of {len(rerun)} now caught")
+    print(f"{target_rel}: {total} mutants, {caught} caught ({counts.get('killed', 0)} killed, {counts.get('timeout', 0)} timeout), "
+          f"{counts.get('survived', 0)} survived" + (f", {unjudged} not judged (no free port)" if unjudged else "")
+          + (f", score {100 * caught // (total - unjudged)}%" if total > unjudged else ""))
+    for m in sorted(results.values(), key=lambda m: (m["line"], m["id"])):
         if m["status"] != "killed":
             print(f"  line {m['line']:>5} [{m['kind']}] {m['desc']}  ({m['status']})")
+    if gone:
+        print(gone_note(gone, results))
 
 
 def find_in_repo(args):
@@ -261,12 +350,15 @@ def find_in_repo(args):
 
 
 def select_mutants(args, sources, target_rel):
-    """The mutants to try, narrowed by --only, --lines, --covered and --limit."""
-    mutants = enumerate_mutants(ast.parse(sources[target_rel].read_text(encoding="utf-8")))
+    """The mutants to try, narrowed by --only, --lines, --covered and --limit; with --only also the earlier results by id
+    and the earlier entries whose mutant is gone."""
+    tree = ast.parse(sources[target_rel].read_text(encoding="utf-8"))
+    mutants = enumerate_mutants(tree)
+    earlier, gone = {}, []
     if args.only:
         with open(under_cwd(args.only, "--only"), encoding="utf-8") as f:
-            again = {m["id"] for m in json.load(f)["mutants"] if m["status"] != "killed"}
-        mutants = [m for m in mutants if m[0] in again]
+            earlier, gone = match_earlier(json.load(f)["mutants"], mutants, mutant_keys(tree, mutants))
+        mutants = [m for m in mutants if m[0] in earlier and earlier[m[0]]["status"] != "killed"]
     else:
         if args.lines:
             lo, hi = line_range(args.lines)
@@ -277,11 +369,11 @@ def select_mutants(args, sources, target_rel):
     if args.limit:
         mutants = mutants[:args.limit]
     if not mutants:
-        sys.exit("no mutants selected")
-    return mutants
+        sys.exit("no mutants selected" + (f"\n{gone_note(gone, earlier)}" if gone else ""))
+    return mutants, earlier, gone
 
 
-def run_all(args, names, target_rel, sources, mutants, out):
+def run_all(args, names, target_rel, sources, mutants, out, earlier=None, gone=()):
     """Check the control run, then try every mutant in scratch copies of the repo and report."""
     scratch = tempfile.mkdtemp(prefix="buia-mut-")
     try:
@@ -307,7 +399,10 @@ def run_all(args, names, target_rel, sources, mutants, out):
         todo = queue.Queue()
         for m in mutants:
             todo.put(m)
-        done, lock = {}, threading.Lock()
+        done, lock, starved = {}, threading.Lock(), threading.Event()
+        earlier = earlier or {}  # kept in every save: what this run has not tried yet stays as it was
+        tree = ast.parse(sources[target_rel].read_text(encoding="utf-8"))
+        keys = mutant_keys(tree, enumerate_mutants(tree))
 
         def worker(copy, source, retry):
             core = os.path.join(copy, "core")
@@ -324,27 +419,33 @@ def run_all(args, names, target_rel, sources, mutants, out):
                 Path(target).write_text(ast.unparse(local) + "\n", encoding="utf-8")
                 undo()
                 state, _, _, took, _ = run_tests(core, names, timeout)
-                if state == "timeout" and retry is not None:
-                    retry.put(by_id[mid])  # judged after the parallel runs, alone
+                if retry is not None and (state == "no-ports" or (state == "timeout" and len(copies) > 1)):
+                    if state == "no-ports":
+                        starved.set()
+                    retry.put(by_id[mid])  # judged after the other runs, alone
                     continue
                 with lock:
-                    done[mid] = {"id": mid, "line": line, "kind": kind, "desc": desc, "status": state, "seconds": round(took, 1)}
+                    done[mid] = {"id": mid, "key": keys[mid], "line": line, "kind": kind, "desc": desc, "status": state,
+                                 "seconds": round(took, 1)}
                     count = len(done)
                     if state != "killed":
                         print(f"[{count}/{len(mutants)}] line {line} [{kind}] {desc}: {state}", flush=True)
                     if count % SAVE_EVERY == 0:
-                        save(out, target_rel, names, done)
+                        save(out, target_rel, names, {**earlier, **done})
 
-        again = queue.Queue() if len(copies) > 1 else None  # one job already runs alone
+        again = queue.Queue()
         threads = [threading.Thread(target=worker, args=(c, todo, again)) for c in copies]
         for t in threads:
             t.start()
         for t in threads:
             t.join()
-        if again is not None:
-            worker(copies[0], again, None)
-        save(out, target_rel, names, done)
-        report(target_rel, done)
+        if starved.is_set():
+            print(f"some runs found no free port: waiting {PORT_WAIT} s before trying them again", flush=True)
+            time.sleep(PORT_WAIT)  # nosemgrep: arbitrary-sleep  # the wait is the point: the ports come back only with time
+        worker(copies[0], again, None)
+        results = {**earlier, **done}
+        save(out, target_rel, names, results)
+        report(target_rel, results, done if earlier else {}, gone)
     finally:
         shutil.rmtree(scratch, ignore_errors=True)
 
@@ -368,9 +469,9 @@ def main():
     sources, target_rel, names = find_in_repo(args)
     out = under_cwd(args.out, "--out") if args.out else None
 
-    mutants = select_mutants(args, sources, target_rel)
+    mutants, earlier, gone = select_mutants(args, sources, target_rel)
 
-    run_all(args, names, target_rel, sources, mutants, out)
+    run_all(args, names, target_rel, sources, mutants, out, earlier, gone)
     return 0
 
 

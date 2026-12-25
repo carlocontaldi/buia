@@ -536,7 +536,10 @@ where each thread was. `--lines
 A-B` and `--limit N` narrow the run. `--covered mutation-cov.json` skips lines no test executes (`pip install coverage`,
 then, from the repository root, `coverage run --source=core -m unittest discover -s core/tests` and
 `coverage json -o mutation-cov.json`). `--only mutation-auth.json`
-tries the survivors of an earlier result again after you added tests. A module the size of `agent.py` takes hours on a
+tries the survivors of an earlier result again after you added tests and scores the whole earlier run; after an edit of the
+module, the mutants of the statements you changed are reported as not found (run those lines with `--lines`). A run that finds
+no free port (WinError 10048 on Windows, with many jobs) does not count as a kill: it is tried again alone. A module
+the size of `agent.py` takes hours on a
 laptop (every mutant runs the chosen tests once, `--jobs` runs that many at once; a mutant that times out while jobs run in
 parallel is tried once more alone before it counts as a timeout); `auth.py` takes a few minutes.
 `--out`, `--only` and `--covered` must name files inside the current folder, and results named `mutation-*.json` are
