@@ -56,6 +56,31 @@ class T(unittest.TestCase):
 WEAK = STRONG.replace("    def test_double(self):\n        self.assertEqual(calc.double(4), 8)\n", "")
 
 
+# CALC after an edit: new code above double() (one new function has the very same `return x * 2`), so positions and lines move
+EDITED = CALC.replace('def clamp(', 'LIMIT = 10\n\n\ndef other(x):\n    return x * 2\n\n\ndef clamp(')
+
+PICK = '''def pick(a, b):
+    if a:
+        return 1
+    if b:
+        return 1
+    return 0
+'''
+
+PICK_TESTS = '''import sys
+import unittest
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "agent"))
+import calc
+
+
+class T(unittest.TestCase):
+    def test_pick(self):
+        self.assertEqual(calc.pick(True, False), 1)
+        self.assertEqual(calc.pick(False, False), 0)
+'''
+
+
 def kinds(source):
     return sorted(m[2] for m in mut.enumerate_mutants(ast.parse(source)))
 
@@ -114,6 +139,41 @@ class MutantTests(unittest.TestCase):
         tree = ast.parse("def f(a: int | None):\n    if a:\n        return a + 1\n")
         add = next(i for i, node in enumerate(ast.walk(tree)) if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add))
         self.assertIn(f"{add}:bin:0", [m[0] for m in mut.enumerate_mutants(tree)])
+
+    def test_a_key_does_not_depend_on_where_the_node_sits_in_the_tree(self):
+        # `a + b + c` is two additions starting at the same column; the padding moves their positions one by one, past the point
+        # where one has a digit more than the other
+        source = "def f(a, b, c):\n    return a + b + c\n"
+
+        def keys(text):
+            tree = ast.parse(text)
+            mutants = mut.enumerate_mutants(tree)
+            found = mut.mutant_keys(tree, mutants)
+            return [found[m[0]] for m in mutants], [m[0] for m in mutants]
+
+        first, ids = keys(source)
+        self.assertEqual(len(set(first)), len(first))
+        for padding in range(1, 100):
+            moved, moved_ids = keys("pass\n" * padding + source)
+            self.assertNotEqual(moved_ids, ids)
+            self.assertEqual(sorted(moved), sorted(first), padding)
+            adds = {mid: key for mid, key in zip(moved_ids, moved) if ":bin:" in mid}
+            # ast.walk meets the outer addition first, as it did before
+            self.assertEqual([adds[mid] for mid in sorted(adds, key=lambda m: int(m.split(":")[0]))],
+                             [key for mid, key in zip(ids, first) if ":bin:" in mid], padding)
+
+    def test_a_key_covers_a_statement_but_not_the_statements_inside_it(self):
+        def keys(text):
+            tree = ast.parse(text)
+            mutants = mut.enumerate_mutants(tree)
+            found = mut.mutant_keys(tree, mutants)
+            return {(m[1], m[2], m[3]): found[m[0]] for m in mutants}
+
+        source = "def f(a):\n    if a > 1:\n        print(a)\n    else:\n        print(0)\n"
+        before = keys(source)
+        after = keys(source.replace("print(a)", "a.stop()").replace("print(0)", "a.go()"))
+        self.assertEqual(after[(2, "cmp", "Gt -> LtE")], before[(2, "cmp", "Gt -> LtE")])
+        self.assertNotEqual(keys(source.replace("a > 1", "a.n > 1"))[(2, "cmp", "Gt -> LtE")], before[(2, "cmp", "Gt -> LtE")])
 
 
 class CopyTests(unittest.TestCase):
@@ -203,8 +263,117 @@ class RunTests(unittest.TestCase):
         self.write_tests(STRONG)
         again = self.run_tool("core/agent/calc.py", "test_calc.py", "--only", "r.json", "--out", "r2.json")
         self.assertEqual(again.returncode, 0, again.stderr)
-        self.assertEqual(sorted(m["id"] for m in self.results("r2.json")), sorted(first))
+        self.assertIn(f"rerun: {len(first)} of {len(first)} now caught", again.stdout)
         self.assertEqual({m["status"] for m in self.results("r2.json")}, {"killed"})
+
+    def test_a_rerun_scores_the_whole_earlier_run_not_just_what_it_tried_again(self):
+        self.write_tests(WEAK)
+        self.run_tool("core/agent/calc.py", "test_calc.py", "--out", "r.json")
+        total = len(self.results())
+        left = sum(m["status"] == "survived" for m in self.results())
+        self.assertTrue(0 < left < total)
+        # one survivor tried again, with the same weak tests: the others stay in the result as survivors
+        one = self.run_tool("core/agent/calc.py", "test_calc.py", "--only", "r.json", "--limit", "1", "--out", "r2.json")
+        self.assertEqual(one.returncode, 0, one.stderr)
+        self.assertIn("rerun: 0 of 1 now caught", one.stdout)
+        self.assertIn(f"{total} mutants, {total - left} caught", one.stdout)
+        self.assertIn(f"score {100 * (total - left) // total}%", one.stdout)
+        self.assertEqual(one.stdout.count("(survived)"), left)
+        self.assertEqual(len(self.results("r2.json")), total)
+        # and that result can be the next --only
+        self.write_tests(STRONG)
+        rest = self.run_tool("core/agent/calc.py", "test_calc.py", "--only", "r2.json", "--out", "r3.json")
+        self.assertIn(f"rerun: {left} of {left} now caught", rest.stdout)
+        self.assertIn(f"{total} mutants, {total} caught", rest.stdout)
+        self.assertIn("score 100%", rest.stdout)
+
+    def test_only_finds_the_survivors_again_after_the_source_is_edited(self):
+        self.write_tests(WEAK)
+        self.run_tool("core/agent/calc.py", "test_calc.py", "--out", "r.json")
+        total, before = len(self.results()), [m for m in self.results() if m["status"] == "survived"]
+        (self.repo / "core" / "agent" / "calc.py").write_text(EDITED, encoding="utf-8")
+        again = self.run_tool("core/agent/calc.py", "test_calc.py", "--only", "r.json", "--out", "r2.json")
+        self.assertEqual(again.returncode, 0, again.stderr)
+        self.assertIn(f"rerun: 0 of {len(before)} now caught", again.stdout)
+        self.assertNotIn("not found", again.stdout)
+        after = [m for m in self.results("r2.json") if m["status"] == "survived"]
+        line = EDITED.splitlines().index("def double(x):") + 2
+        self.assertEqual({m["line"] for m in after}, {line})
+        self.assertEqual(sorted(m["desc"] for m in after), sorted(m["desc"] for m in before))
+        self.assertEqual(len(self.results("r2.json")), total, "the new code was not asked for")
+        # a survivor that is carried over without being tried again is on its new line too
+        self.run_tool("core/agent/calc.py", "test_calc.py", "--only", "r.json", "--limit", "1", "--out", "r3.json")
+        self.assertEqual({m["line"] for m in self.results("r3.json") if m["status"] == "survived"}, {line})
+
+    def test_only_leaves_out_and_names_the_mutants_whose_statement_changed(self):
+        self.write_tests(WEAK)
+        self.run_tool("core/agent/calc.py", "test_calc.py", "--out", "r.json")
+        total, left = len(self.results()), [m for m in self.results() if m["status"] == "survived"]
+        changed = CALC.replace("return x * 2", "return x * 3")
+        (self.repo / "core" / "agent" / "calc.py").write_text(changed, encoding="utf-8")
+        gone = self.run_tool("core/agent/calc.py", "test_calc.py", "--only", "r.json", "--out", "r2.json")
+        self.assertNotEqual(gone.returncode, 0, "every survivor is gone, so there is nothing to run")
+        self.assertIn(f"not found in the source any more: {len(left)} of {total}", gone.stderr)
+        self.assertIn(f"{len(left)} of them survivors (old lines 10)", gone.stderr)
+
+    def test_identical_statements_are_told_apart_by_their_order_in_the_source(self):
+        calc = self.repo / "core" / "agent" / "calc.py"
+        calc.write_text(PICK, encoding="utf-8")
+        self.write_tests(PICK_TESTS)
+        self.run_tool("core/agent/calc.py", "test_calc.py", "--out", "r.json")
+        second = sorted((m["kind"], m["desc"]) for m in self.results() if m["status"] == "survived" and m["line"] == 5)
+        self.assertTrue(second)
+        # the first `return 1` goes one level deeper, so ast.walk now meets it after the second one
+        deeper = PICK.replace("    if a:\n        return 1\n", "    if a:\n        if a:\n            return 1\n")
+        calc.write_text(deeper, encoding="utf-8")
+        self.run_tool("core/agent/calc.py", "test_calc.py", "--only", "r.json", "--out", "r2.json")
+        left = [m for m in self.results("r2.json") if m["status"] == "survived" and m["desc"] in ("1 -> 2", "1 -> 0")]
+        self.assertEqual({m["line"] for m in left}, {6}, left)
+        # a third identical statement: which is which can no longer be told, so none of them is guessed
+        calc.write_text(PICK.replace("    return 0", "    if a and b:\n        return 1\n    return 0"), encoding="utf-8")
+        third = self.run_tool("core/agent/calc.py", "test_calc.py", "--only", "r.json", "--out", "r3.json")
+        self.assertIn("not found in the source any more", third.stdout + third.stderr)
+
+    def test_a_file_without_keys_is_used_only_where_the_same_change_is_still_on_the_same_line(self):
+        self.write_tests(WEAK)
+        self.run_tool("core/agent/calc.py", "test_calc.py", "--out", "r.json")
+        data = json.loads((self.repo / "r.json").read_text(encoding="utf-8"))
+        for m in data["mutants"]:
+            del m["key"]
+        (self.repo / "old.json").write_text(json.dumps(data), encoding="utf-8")
+        left = sum(m["status"] == "survived" for m in data["mutants"])
+        same = self.run_tool("core/agent/calc.py", "test_calc.py", "--only", "old.json", "--out", "r2.json")
+        self.assertIn(f"rerun: 0 of {left} now caught", same.stdout)
+        (self.repo / "core" / "agent" / "calc.py").write_text(EDITED, encoding="utf-8")
+        moved = self.run_tool("core/agent/calc.py", "test_calc.py", "--only", "old.json", "--out", "r3.json")
+        self.assertNotEqual(moved.returncode, 0)
+        self.assertIn(f"{left} of them survivors", moved.stderr)
+
+    def test_a_test_that_runs_out_of_ports_is_not_a_kill(self):
+        self.write_tests(STRONG.replace("        self.assertEqual(calc.double(4), 8)\n",
+                                        "        if calc.double(4) != 8:\n"
+                                        "            raise OSError('[WinError 10048] Only one usage of each socket address')\n"))
+        tool = self.repo / "tools" / "mut_module.py"
+        text = tool.read_text(encoding="utf-8")
+        self.assertIn("PORT_WAIT = 120 ", text)
+        tool.write_text(text.replace("PORT_WAIT = 120 ", "PORT_WAIT = 0 "), encoding="utf-8")
+        done = self.run_tool("core/agent/calc.py", "test_calc.py", "--out", "r.json", "--lines", "10-10")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        found = {m["desc"]: m["status"] for m in self.results()}
+        self.assertEqual(found["Mult -> Add"], "no-ports")
+        self.assertEqual(found["2 -> 3"], "no-ports")
+        self.assertIn("0 caught", done.stdout)
+        self.assertIn(f"{len(found)} not judged (no free port)", done.stdout)
+        self.assertNotIn("score", done.stdout)
+
+    def test_a_hang_inside_the_socketpair_of_windows_is_out_of_ports_and_any_other_is_a_timeout(self):
+        stuck = ("import time\nimport unittest\n\n\ndef NAME():\n    time.sleep(120)\n\n\n"
+                 "class T(unittest.TestCase):\n    def test_stuck(self):\n        NAME()\n")
+        core = str(self.repo / "core")
+        for name, status in (("_fallback_socketpair", "no-ports"), ("waits", "timeout")):
+            self.write_tests(stuck.replace("NAME", name))
+            with patch.object(mut, "__file__", str(TOOL)):
+                self.assertEqual(mut.run_tests(core, ["test_calc"], 8)[0], status, name)
 
     def test_lines_and_limit_and_covered_narrow_the_mutants(self):
         self.write_tests(STRONG)
@@ -408,6 +577,76 @@ class TimeoutRetryTests(unittest.TestCase):
         self.assertEqual(len(found), total)
         self.assertEqual({m["status"] for m in found}, {"timeout"})
         self.assertEqual(set(self.calls.values()), {1})
+
+
+class NoPortTests(unittest.TestCase):
+    """run_all with a fake test run in which `Mult -> Add` runs out of ports the first `failures` times it is tried."""
+
+    def setUp(self):
+        self.repo = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.repo, True)
+        (self.repo / "core" / "agent").mkdir(parents=True)
+        (self.repo / "core" / "tests").mkdir()
+        (self.repo / "core" / "agent" / "calc.py").write_text(CALC, encoding="utf-8")
+
+    def run_it(self, jobs, failures):
+        tried, waits = [], []
+
+        def fake(core, names, timeout):
+            text = (Path(core) / "agent" / "calc.py").read_text(encoding="utf-8")
+            if "x + 2" in text:
+                tried.append(Path(core).parent.name)
+                if len(tried) <= failures:
+                    return "no-ports", 3, 0, 1.0, ""
+            return ("survived" if text == CALC else "killed"), 3, 0, 0.1, ""
+
+        sources = {"core/agent/calc.py": self.repo / "core" / "agent" / "calc.py"}
+        args = argparse.Namespace(jobs=jobs, timeout=None, allow_skips=False)
+        out = self.repo / "r.json"
+        with patch.object(mut, "ROOT", self.repo), patch.object(mut, "run_tests", fake), patch.object(mut.time, "sleep", waits.append), \
+                contextlib.redirect_stdout(io.StringIO()):
+            mut.run_all(args, ["test_calc"], "core/agent/calc.py", sources, mut.enumerate_mutants(ast.parse(CALC)), str(out))
+        found = json.loads(out.read_text(encoding="utf-8"))["mutants"]
+        return next(m["status"] for m in found if m["desc"] == "Mult -> Add"), tried, waits
+
+    def test_it_is_tried_again_alone_after_the_ports_are_free_with_any_number_of_jobs(self):
+        for jobs in (1, 3):
+            status, tried, waits = self.run_it(jobs, failures=1)
+            self.assertEqual((status, len(tried), waits), ("killed", 2, [mut.PORT_WAIT]), jobs)
+            self.assertEqual(tried[1], "job0", "the second run is the serial one")
+
+    def test_the_score_is_over_the_mutants_that_were_judged(self):
+        results = {n: {"id": n, "line": 1, "kind": "cmp", "desc": "Eq -> NotEq", "status": status}
+                   for n, status in enumerate(("killed", "survived", "no-ports"))}
+        shown = io.StringIO()
+        with contextlib.redirect_stdout(shown):
+            mut.report("core/agent/calc.py", results, {}, [])
+        self.assertIn("1 survived, 1 not judged (no free port), score 50%", shown.getvalue())
+
+    def test_out_of_ports_twice_stays_not_judged(self):
+        status, tried, _ = self.run_it(jobs=1, failures=2)
+        self.assertEqual((status, len(tried)), ("no-ports", 2))
+
+    def test_no_wait_when_no_run_was_out_of_ports(self):
+        status, tried, waits = self.run_it(jobs=1, failures=0)
+        self.assertEqual((status, len(tried), waits), ("killed", 1, []))
+
+    def test_a_result_saved_in_the_middle_of_a_rerun_keeps_the_survivors_not_tried_yet(self):
+        mutants = mut.enumerate_mutants(ast.parse(CALC))
+        earlier = {m[0]: {"id": m[0], "line": m[1], "kind": m[2], "desc": m[3], "status": "survived"} for m in mutants}
+        out, seen = self.repo / "r.json", []
+
+        def fake(core, names, timeout):
+            if out.exists():
+                seen.append([m["status"] for m in json.loads(out.read_text(encoding="utf-8"))["mutants"]])
+            return ("survived" if (Path(core) / "agent" / "calc.py").read_text(encoding="utf-8") == CALC else "killed"), 3, 0, 0.1, ""
+
+        sources = {"core/agent/calc.py": self.repo / "core" / "agent" / "calc.py"}
+        args = argparse.Namespace(jobs=1, timeout=None, allow_skips=False)
+        with patch.object(mut, "ROOT", self.repo), patch.object(mut, "run_tests", fake), patch.object(mut, "SAVE_EVERY", 1), \
+                contextlib.redirect_stdout(io.StringIO()):
+            mut.run_all(args, ["test_calc"], "core/agent/calc.py", sources, mutants, str(out), earlier=earlier)
+        self.assertEqual(sorted(seen[0]), ["killed"] + ["survived"] * (len(mutants) - 1))
 
 
 if __name__ == "__main__":
