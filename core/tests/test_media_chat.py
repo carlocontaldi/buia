@@ -544,6 +544,11 @@ class VideoToolTests(ToolCase):
             with self.subTest(steps=steps):
                 self.refused(agent.generate_video("waves", steps=steps), "steps must be between 1 and 20")
 
+    def test_a_boolean_seed_is_refused_instead_of_becoming_1_or_0(self):
+        for seed in (True, False):
+            with self.subTest(seed=seed):
+                self.refused(agent.generate_video("waves", seed=seed), "seed must be an integer")
+
     def test_a_video_model_that_cannot_start_from_a_picture_refuses_a_source_with_its_message(self):
         e = self.upload(picture("png"))
         with patch.object(agent.sdmodels, "video_start_support", lambda: False):
@@ -705,6 +710,11 @@ class ImageToolTests(ToolCase):
 
     def test_a_given_seed_is_sent(self):
         self.assertEqual(self.ran(agent.generate_image("a fox", seed=7))["seed"], 7)
+
+    def test_a_boolean_seed_is_refused_instead_of_becoming_1_or_0(self):
+        for seed in (True, False):
+            with self.subTest(seed=seed):
+                self.refused(agent.generate_image("a fox", seed=seed), "seed must be an integer")
 
     def test_both_ends_of_the_size_range_are_accepted(self):
         for width, height in ((256, 256), (768, 768), (768, 256), (256, 768)):
