@@ -80,8 +80,8 @@ PRESETS = [
     {"id": "cogvideox-5b-i2v", "kind": "video", "engine": "cogvideo", "i2v": True, "needs_picture": True, "name": "CogVideoX 5B I2V (Diffusers, bf16)",
      "note": "Picture-to-video: every video starts from a picture (a clip is continued from its last frame), so a request with no source is refused. "
              "Always 720x480 and 6 s (49 frames at 8 fps), English prompts. Runs in the separate cogvideo service (install with -CogVideo). About 21.6 GB to download. "
-             "The 9.5 GB text encoder runs on the CPU and the 11.3 GB transformer is moved to the GPU layer by layer, so it needs roughly 14 GB of free RAM (an estimate) and is slow. "
-             "Not tested yet on a real GPU: speed and peak memory are not measured.",
+             "The 9.5 GB text encoder runs on the CPU and the 11.3 GB transformer is moved to the GPU layer by layer, so it is slow: "
+             "on the 8 GB laptop a video at 10 steps took about 22 min. Peak RAM is not measured.",
      "files": [("zai-org/CogVideoX-5b-I2V", path, "CogVideoX-5b-I2V/" + path) for path in (
          "model_index.json", "scheduler/scheduler_config.json",
          "text_encoder/config.json", "text_encoder/model.safetensors.index.json",
@@ -260,6 +260,12 @@ def read_ram_mb():
     return None
 
 
+async def job_ram_mb():
+    """RAM a job finds: MemAvailable, or more while a chat model is loaded, because the job unloads it first. None: cannot be read."""
+    ram = await asyncio.to_thread(read_ram_mb)
+    return None if ram is None else max(ram, (await models.machine())["ram_free_mb"])
+
+
 def fit_result(need_mb, vram, basis, ref, ram_mb=None):
     """Same four verdicts as the chat fit check (models.assess). need_mb is what the GPU holds during a job; sd.cpp moves what does not fit
     to RAM or disk, so a verdict past 'tight' means slower, not impossible, until RAM runs out too."""
@@ -293,7 +299,7 @@ async def fit_for(p, sizes):
     if not t:
         return None
     vram = await vram_mb()
-    ram = await models.cached(("sd-ram",), 10, lambda: asyncio.to_thread(read_ram_mb))
+    ram = await models.cached(("sd-ram",), 10, job_ram_mb)
     if p.get("engine") == "cogvideo":
         mb = weights_mb(p, sizes, t)
         return fit_result(mb + t["resident_mb"] if mb else None, vram, t["basis"], t["ref"], ram)
@@ -661,11 +667,15 @@ def file_name(f: tuple) -> str:
 
 
 async def server_state(kind: str) -> dict:
-    url = COG_URL if kind == "video" and cog_active() else SD_URLS[kind]
+    cog = cog_preset() if kind == "video" else None
+    url = COG_URL if cog else SD_URLS[kind]
     try:
         async with httpx.AsyncClient(timeout=2) as c:
             j = (await c.get(f"{url}/sdcpp/v1/capabilities")).json()
-        return {"up": True, "model": (j.get("model") or {}).get("stem")}
+        model = (j.get("model") or {}).get("stem")
+        if cog:  # the cogvideo service runs both CogVideoX models under one name: the preset in use says which one a job gets
+            model = cog["files"][0][2].split("/")[0]
+        return {"up": True, "model": model}
     except (httpx.HTTPError, ValueError):
         return {"up": False}
 

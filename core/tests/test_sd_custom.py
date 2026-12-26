@@ -26,6 +26,8 @@ def load_sdmodels():
     stub._hf_headers = lambda: {}
     async def cached(key, ttl, fn): return await fn()
     stub.cached = cached
+    async def machine(): return {"ram_free_mb": 0}  # no chat model loaded: the fit check keeps MemAvailable
+    stub.machine = machine
     path = Path(__file__).resolve().parents[1] / "agent" / "sdmodels.py"
     spec = importlib.util.spec_from_file_location("sdmodels_custom_under_test", path)
     mod = importlib.util.module_from_spec(spec)

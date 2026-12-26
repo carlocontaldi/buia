@@ -122,6 +122,17 @@ class SdFitTests(unittest.TestCase):
         p = self.sd.preset("z-image-turbo")
         self.assertNotIn("source", self.fit_for(p, [None] * len(p["files"])))
 
+    def test_the_ram_of_the_loaded_chat_model_counts_because_a_job_unloads_it(self):
+        # measured: 5B I2V ran while the loaded chat model left MemAvailable at 2113 MB, and the check said "may not fit"
+        p = self.sd.preset("cogvideox-5b-i2v")
+        sizes = [11552 * MB if "transformer/diffusion_pytorch_model-00001" in f[1] else 0 for f in p["files"]]
+        for ram_free, verdict in ((9789, "offload"), (0, "no")):  # machine() with a chat model loaded, and without
+            async def machine(free=ram_free):
+                return {"ram_free_mb": free}
+            with self.subTest(ram_free=ram_free), mock.patch.object(self.sd, "_VRAM", 8151), \
+                    mock.patch.object(self.sd, "read_ram_mb", lambda: 2113), mock.patch.object(self.sd.models, "machine", machine):
+                self.assertEqual(asyncio.run(self.sd.fit_for(p, sizes))["verdict"], verdict)
+
     # restart
     def test_a_restart_moves_the_time_forward_even_when_it_is_already_ahead_of_the_clock(self):
         f = self.sd.SD_DIR / "active-video.args"

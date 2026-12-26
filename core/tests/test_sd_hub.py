@@ -505,6 +505,14 @@ class ServerStateTests(HubCase):
         await self.sd.server_state("image")
         self.assertEqual([r.url.host for r in self.hub.requests], ["cogvideo", "sd"])
 
+    async def test_the_cogvideo_model_is_named_after_the_preset_in_use(self):
+        for pid, name in (("cogvideox-2b", "CogVideoX-2b"), ("cogvideox-5b-i2v", "CogVideoX-5b-I2V")):
+            for f in self.sd.preset(pid)["files"]:
+                self.sd.dest(f).parent.mkdir(parents=True, exist_ok=True)
+                self.sd.dest(f).write_text("x")
+            self.sd.ENGINE_FILE.write_text(pid + "\n")
+            self.assertEqual(await self.sd.server_state("video"), {"up": True, "model": name})
+
     async def test_no_model_name_down_and_garbage_are_all_handled(self):
         self.hub.caps = {}
         self.assertEqual(await self.sd.server_state("image"), {"up": True, "model": None})

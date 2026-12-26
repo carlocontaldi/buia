@@ -360,6 +360,28 @@ class HardwareProbeTests(unittest.TestCase):
         self.assertFalse(hw["model_loaded"])
         self.assertEqual(hw["others_mb"], 1500)
 
+    def machine(self, status, avail, total=11837):
+        async def listed():
+            return [{"id": "m", "status": status}]
+        read = {"gpu": None, "ram_total_mb": total, "ram_avail_mb": avail}
+        with mock.patch.object(self.m, "_hardware_sync", return_value=read), mock.patch.object(self.m, "list_models", listed):
+            return asyncio.run(self.m.machine())
+
+    def test_the_ram_of_a_loaded_model_counts_as_free_for_the_next_one(self):
+        others = self.m.RAM_OTHERS_MB
+        for status, avail, total, free in (("loaded", 2113, 11837, 11837 - others), ("loading", 2113, 11837, 11837 - others),
+                                           ("loaded", 11000, 11837, 11000), ("unloaded", 2113, 11837, 2113), ("loaded", 0, 0, 0)):
+            with self.subTest(status=status, avail=avail, total=total):
+                hw = self.machine(status, avail, total)
+                self.assertEqual((hw["ram_free_mb"], hw["ram_avail_mb"]), (free, avail))  # what the panel shows stays measured
+
+    def test_the_chat_fit_check_offloads_into_the_ram_a_loaded_model_will_give_back(self):
+        hw = {**self.machine("loaded", 2113), "gpu": {"total_mb": 8151}, "usable_mb": 5079}
+        gib = 1024 * MB
+        self.assertEqual(self.m.assess(8 * gib, None, hw)["verdict"], "offload")
+        self.assertEqual(self.m.assess(8 * gib, None, {**hw, "ram_free_mb": 2113})["verdict"], "no")
+        self.assertEqual(self.m.assess(gib, None, hw, cpu_mb=4096)["verdict"], "fits")  # CPU parts fit in that RAM too
+
 
 @unittest.skipUnless(HAVE, "needs fastapi and httpx")
 class RouterEventTests(unittest.TestCase):
