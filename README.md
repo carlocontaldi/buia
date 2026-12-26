@@ -397,11 +397,12 @@ too. In **Settings** download *CogVideoX 5B I2V* (about 21.6 GB from `zai-org/Co
 - Same format as the 2B: 720x480, 49 frames at 8 fps, English prompts of at most 226 tokens; the picture is scaled to fill
   720x480 and the overflow is cut off.
 - The 11.3 GB transformer (bf16) is bigger than an 8 GB GPU, so it is moved to the GPU layer by layer
-  (`enable_sequential_cpu_offload`). That runs on any GPU but is slow, and it needs roughly 14 GB of free RAM (an estimate).
-  The fit check in Settings shows it as running with offload.
-- **Not tested on a real GPU.** What was checked: the job, the form and the chat tool with fakes, and the pipeline call of
-  Diffusers 0.43 with a tiny random model on the CPU. Speed, peak VRAM and RAM, and the quality of continued videos are not
-  measured. The same out-of-memory risk as for the 2B on the Ubuntu PC applies, more so.
+  (`enable_sequential_cpu_offload`). That runs on any GPU but is slow. The fit check in Settings shows it as running
+  with offload.
+- **Measured on the 8 GB laptop** (Windows, 11.6 GiB of RAM for Docker): a video at 10 steps took 22 min, one that
+  continued it and was joined to it 23 min; GPU memory in use peaked at about 6.7 GB. The default of 50 steps was not
+  run and takes longer, possibly past the 1 hour timeout. Peak RAM and the quality of continued videos are not measured.
+  The same out-of-memory risk as for the 2B on the Ubuntu PC applies, more so.
 
 ## Pictures and videos as input
 
