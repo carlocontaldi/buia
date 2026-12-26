@@ -80,8 +80,8 @@ PRESETS = [
     {"id": "cogvideox-5b-i2v", "kind": "video", "engine": "cogvideo", "i2v": True, "needs_picture": True, "name": "CogVideoX 5B I2V (Diffusers, bf16)",
      "note": "Picture-to-video: every video starts from a picture (a clip is continued from its last frame), so a request with no source is refused. "
              "Always 720x480 and 6 s (49 frames at 8 fps), English prompts. Runs in the separate cogvideo service (install with -CogVideo). About 21.6 GB to download. "
-             "The 9.5 GB text encoder runs on the CPU and the 11.3 GB transformer is moved to the GPU layer by layer, so it needs roughly 14 GB of free RAM (an estimate) and is slow. "
-             "Not tested yet on a real GPU: speed and peak memory are not measured.",
+             "The 9.5 GB text encoder runs on the CPU and the 11.3 GB transformer is moved to the GPU layer by layer, so it is slow: "
+             "on the 8 GB laptop a video at 10 steps took about 22 min. Peak RAM is not measured.",
      "files": [("zai-org/CogVideoX-5b-I2V", path, "CogVideoX-5b-I2V/" + path) for path in (
          "model_index.json", "scheduler/scheduler_config.json",
          "text_encoder/config.json", "text_encoder/model.safetensors.index.json",
