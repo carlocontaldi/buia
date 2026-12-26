@@ -118,12 +118,43 @@ class SniffTests(unittest.TestCase):
         self.assertTrue(mediain.NAME_RE.fullmatch("20261212-101010-cat-0123456789abcdef.webm"))
         for bad in ("../20261212-101010-cat.png", "20261212-101010-cat.svg", "cat.png", "20261212-101010-a/b.png"):
             self.assertFalse(mediain.NAME_RE.fullmatch(bad), bad)
-        self.assertEqual(mediain.fit(1920, 1080, 768), (768, 432))
-        self.assertEqual(mediain.fit(100, 51, 768), (100, 52))  # never larger, always even
+
+
+class ShotSizeTests(unittest.TestCase):
+    def shot(self, raw, ext, longest):
+        return mediain.describe(mediain.sample_jpegs(raw, ext, 1, longest)[0][1])[1]
+
+    def test_a_shot_keeps_its_shape_is_even_and_is_never_larger(self):
+        for size, longest, want in (("1920x1080", 768, (768, 432)), ("100x51", 768, (100, 52))):
+            info = self.shot(picture("png", size), "png", longest)
+            self.assertEqual((info["width"], info["height"]), want, size)
 
     def test_a_very_long_picture_keeps_at_least_two_pixels_on_its_short_side(self):
-        self.assertEqual(mediain.fit(1000, 3, 100), (100, 2))
-        self.assertEqual(mediain.fit(3, 1000, 100), (2, 100))
+        for size, want in (("2000x10", (100, 2)), ("10x2000", (2, 100))):
+            (_, jpg), = mediain.sample_jpegs(picture("png", size), "png", 1, 100)
+            at = jpg.index(b"\xff\xc0") + 5  # the frame header holds height, then width (describe() cannot read a one-digit side)
+            height, width = struct.unpack(">HH", jpg[at:at + 4])
+            self.assertEqual((width, height), want, size)  # without the floor of 2 a side would round to 0, which ffmpeg takes as "unchanged"
+
+    def test_a_photo_stored_on_its_side_is_not_stretched(self):
+        jpg = picture("jpg", "80x40")
+        # an EXIF block holding one tag, orientation 6 (show the stored picture turned by 90 degrees), right after the start marker
+        exif = b"Exif\0\0MM\0*" + struct.pack(">IHHHIHHI", 8, 1, 0x0112, 3, 1, 6, 0, 0)
+        info = self.shot(jpg[:2] + b"\xff\xe1" + struct.pack(">H", len(exif) + 2) + exif + jpg[2:], "jpg", 768)
+        self.assertEqual((info["width"], info["height"]), (40, 80))
+
+    def test_a_clip_filmed_upright_is_measured_shown_and_joined_upright(self):
+        with tempfile.TemporaryDirectory() as d:
+            flat, turned = os.path.join(d, "flat.mp4"), os.path.join(d, "turned.mp4")
+            Path(flat).write_bytes(grey_clip([0, 50, 100, 150], "mp4"))  # 64x48
+            ffmpeg("-display_rotation", "90", "-i", flat, "-c", "copy", turned)
+            clip = Path(turned).read_bytes()
+        info = mediain.describe(clip)[1]
+        self.assertEqual((info["width"], info["height"]), (48, 64))
+        shot = self.shot(clip, "mp4", 32)
+        self.assertEqual((shot["width"], shot["height"]), (24, 32))
+        joined = mediain.describe(mediain.join_videos(clip, "mp4", grey_clip([150, 200], size=(48, 64)), "webm"))[1]
+        self.assertEqual((joined["width"], joined["height"]), (48, 64))
 
 
 class DescribeTests(unittest.TestCase):

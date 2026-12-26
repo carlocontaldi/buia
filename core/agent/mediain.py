@@ -53,16 +53,18 @@ def data_url(raw: bytes, mime: str) -> str:
     return f"data:{mime};base64,{base64.b64encode(raw).decode('ascii')}"
 
 
-def fit(width: int, height: int, longest: int) -> tuple[int, int]:
-    """(w, h) with the same shape that fits in longest x longest, both even, never larger than the original."""
-    scale = min(1.0, longest / max(width, height))
-    return max(2, round(width * scale / 2) * 2), max(2, round(height * scale / 2) * 2)
+def fit_filter(longest: int) -> str:
+    """The ffmpeg filter that fits a frame into longest x longest: same shape, both sides even, never larger. ffmpeg works it out from the
+    frame it has decoded, which a phone's rotation tag has already turned; the size in the file's header is the unturned one."""
+    scale = f"min(1,{int(longest)}*pow(max(iw,ih),-1))"  # written without a slash: no argument of the command line looks like a path
+    return f"scale=w='max(2,round(iw*{scale}*0.5)*2)':h='max(2,round(ih*{scale}*0.5)*2)'"
 
 
 _SIZE = re.compile(r"\b(\d{2,5})x(\d{2,5})\b")  # not the 0x31637661 of a codec tag: the hex digits have no \b before the x
 _DURATION = re.compile(r"Duration: (\d+):(\d\d):(\d\d(?:\.\d+)?)")
 _TIME = re.compile(r"time=(\d+):(\d\d):(\d\d(?:\.\d+)?)")
 _FPS = re.compile(r"([\d.]+) fps")
+_ROTATION = re.compile(r"rotation of (-?[\d.]+) degrees")
 
 
 def _seconds(m: re.Match) -> float:
@@ -119,6 +121,9 @@ class Work:
         if not size:
             raise MediaError(f"the size of this {kind} could not be read")
         width, height = int(size[1]), int(size[2])
+        turn = _ROTATION.search(text)  # a phone video filmed upright is stored on its side: ffmpeg turns the frames, so the sides swap
+        if turn and round(abs(float(turn[1]))) % 180 == 90:
+            width, height = height, width
         if width * height > MAX_PIXELS:
             raise MediaError(f"the {kind} is larger than {MAX_PIXELS // 1_000_000} megapixels")
         out = {"kind": kind, "width": width, "height": height, "duration": None, "fps": None}
@@ -137,9 +142,9 @@ class Work:
                 raise MediaError(f"the video is longer than {MAX_SECONDS // 60} minutes")
         return out
 
-    def frame(self, at: str | float, out_ext: str, size: tuple[int, int] | None = None, cover: bool = False) -> bytes:
+    def frame(self, at: str | float, out_ext: str, size: tuple[int, int] | None = None, cover: bool = False, longest: int = 0) -> bytes:
         """One picture as png or jpg bytes. at: "first", "last" or seconds into a video (a picture has one frame, whatever at says).
-        size: scaled to this (w, h); cover=True fills it and crops the overflow, otherwise the shape is kept and it must already match the shape."""
+        size: scaled to this (w, h); cover=True fills it and crops the overflow, otherwise it is stretched to it. longest: see fit_filter()."""
         if out_ext not in ("png", "jpg"):
             raise MediaError("a frame is a png or a jpg")
         video = TYPES[self.ext][0] == "video"
@@ -149,7 +154,7 @@ class Work:
         elif video and at != "first":
             args += ["-ss", f"{float(at):.3f}"]
         args += self._in()
-        filters = []
+        filters = [fit_filter(longest)] if longest else []
         if size:
             w, h = size
             filters.append(f"scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h}" if cover else f"scale={w}:{h}")
@@ -192,11 +197,10 @@ def sample_jpegs(raw: bytes, ext: str, count: int, longest: int) -> list[tuple[f
     """(second, jpeg) for a picture (one entry) or `count` frames spread over a video, each at most longest pixels on its long side."""
     with Work(raw, ext) as w:
         info = w.info()
-        size = fit(info["width"], info["height"], longest)
         if info["kind"] == "image":
-            return [(0.0, w.frame("first", "jpg", size))]
+            return [(0.0, w.frame("first", "jpg", longest=longest))]
         step = info["duration"] / count
-        return [(round((i + 0.5) * step, 2), w.frame((i + 0.5) * step, "jpg", size)) for i in range(count)]
+        return [(round((i + 0.5) * step, 2), w.frame((i + 0.5) * step, "jpg", longest=longest)) for i in range(count)]
 
 
 def frame_png(raw: bytes, ext: str, at: str | float, size: tuple[int, int]) -> bytes:
