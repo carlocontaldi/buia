@@ -661,11 +661,15 @@ def file_name(f: tuple) -> str:
 
 
 async def server_state(kind: str) -> dict:
-    url = COG_URL if kind == "video" and cog_active() else SD_URLS[kind]
+    cog = cog_preset() if kind == "video" else None
+    url = COG_URL if cog else SD_URLS[kind]
     try:
         async with httpx.AsyncClient(timeout=2) as c:
             j = (await c.get(f"{url}/sdcpp/v1/capabilities")).json()
-        return {"up": True, "model": (j.get("model") or {}).get("stem")}
+        model = (j.get("model") or {}).get("stem")
+        if cog:  # the cogvideo service runs both CogVideoX models under one name: the preset in use says which one a job gets
+            model = cog["files"][0][2].split("/")[0]
+        return {"up": True, "model": model}
     except (httpx.HTTPError, ValueError):
         return {"up": False}
 
