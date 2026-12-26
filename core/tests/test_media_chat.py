@@ -432,6 +432,14 @@ class CogVideoI2VTests(Base):
             agent.generate_video("waves", source=old["name"], steps=10, frame="first", join=True)
         self.assertEqual(len(joined), 1)  # a clip started from its first frame is not joined to the clip
 
+    def test_the_picture_model_has_its_own_longer_timeout(self):
+        e = self.upload(picture("png"))
+        with patch.object(agent, "COG_I2V_TIMEOUT", 0):
+            self.assertIn("not finished after 0 s", agent.generate_video("waves", source=e["name"], steps=10)[0])
+        self.use("cogvideox-2b")
+        with patch.object(agent, "COG_TIMEOUT", 0):
+            self.assertIn("not finished after 0 s", agent.generate_video("waves", steps=10)[0])
+
     def test_no_picture_is_refused_before_the_gpu_is_taken(self):
         r = self.start()
         self.assertEqual(r.status_code, 400)

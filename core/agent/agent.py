@@ -9,6 +9,7 @@ import base64
 import ipaddress
 import json
 import logging
+import math
 import os
 import re
 import secrets
@@ -477,6 +478,7 @@ POLL_LOST = 30  # seconds a server may stay silent (restart, hiccup) before a jo
 # CogVideoX-2b (cogvideo service, chosen in the Settings panel) has one fixed format; these must equal cogvideo/server.py. Steps: 50 is the model card's value.
 # Measured on the 8 GB laptop: about 200-250 s at 10 steps, so the 1-hour timeout leaves room for 50 steps.
 COG_FORMAT, COG_STEPS, COG_DEFAULT_STEPS, COG_TIMEOUT = (720, 480, 49), (10, 50), 50, 3600
+COG_I2V_TIMEOUT = 10800  # CogVideoX 5B I2V on the same laptop: about 2 min per step, so 50 steps take about 1 h 45 min
 NO_PICTURE_MODEL = ("error: the video model in use makes video from text only. Select Wan 2.2 TI2V 5B or CogVideoX 5B I2V in Settings "
                     "to start a video from a picture or continue one.")
 NEEDS_PICTURE_MODEL = ("error: the video model in use (CogVideoX 5B I2V) starts every video from a picture: give a source (a picture, or a video to continue). "
@@ -553,7 +555,7 @@ def _sd_job(kind: str, body: dict, cog: bool = False, on_poll=None, stop=None, j
     panel's Cancel button). The chat tools use neither. join_with: the name of an earlier clip the new video is joined after (continue this video)."""
     label = "video" if kind == "vid_gen" else "image"
     base = sdmodels.COG_URL if cog else SD_VIDEO_URL if kind == "vid_gen" else SD_URL
-    timeout = COG_TIMEOUT if cog else VIDEO_TIMEOUT
+    timeout = VIDEO_TIMEOUT if not cog else COG_I2V_TIMEOUT if "init_image" in body else COG_TIMEOUT  # a start picture means the 5B model
     try:  # check the server before unloading the chat model
         caps = httpx.get(f"{base}/sdcpp/v1/capabilities", timeout=5)
         caps.raise_for_status()
@@ -896,12 +898,22 @@ def prompt_chars(msgs: list) -> int:
                              + (len(json.dumps(m["tool_calls"])) if "tool_calls" in m else 0) for m in msgs)
 
 
+def history_window(messages: list) -> list:
+    """The newest chat messages for the model, at most MAX_HISTORY. The start moves in steps, not on every turn:
+    llama.cpp reads the whole history again whenever the first message of it changes."""
+    step = max(1, MAX_HISTORY // 4 * 2)  # even from a limit of 4 up, so the window begins with a user message
+    over = len(messages) - MAX_HISTORY if MAX_HISTORY > 0 else 0
+    return messages[math.ceil(max(0, over) / step) * step:]
+
+
 def fit_context(msgs: list) -> None:
     """Shrink msgs in place until the estimated prompt fits PROMPT_BUDGET: oldest chat history first
     (whole turns), then this turn's oldest tool outputs. Never touches the system prompt, the current
-    user message or the newest message."""
+    user message or the newest message. History is dropped in blocks, for the same reason as in history_window."""
     cur = max(i for i, m in enumerate(msgs) if m["role"] == "user")  # current user message
-    while prompt_chars(msgs) > PROMPT_BUDGET and cur > 1:
+    total, block = prompt_chars(msgs), max(1, PROMPT_BUDGET // 8)
+    goal = total - math.ceil((total - PROMPT_BUDGET) / block) * block if total > PROMPT_BUDGET else PROMPT_BUDGET
+    while prompt_chars(msgs) > goal and cur > 1:
         del msgs[1]
         cur -= 1
         while cur > 1 and msgs[1]["role"] != "user":  # keep a user message first
@@ -1309,7 +1321,7 @@ async def run(chat: dict, think: bool | None = None, gpu_owner: str = ""):
     tainted = False
     try:
         yield sse({"type": "chat", "id": chat["id"], "title": chat["title"]})
-        window = chat["messages"][-MAX_HISTORY:]
+        window = history_window(chat["messages"])
         atts = newest_attachments(window)
         sees = await models.vision_support() if atts else None  # True / False, or None when llama-server does not say (then it is tried)
         pics = await asyncio.to_thread(load_pixels, atts) if atts and sees is not False else {}
