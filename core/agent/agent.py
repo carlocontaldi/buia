@@ -9,6 +9,7 @@ import base64
 import ipaddress
 import json
 import logging
+import math
 import os
 import re
 import secrets
@@ -896,12 +897,22 @@ def prompt_chars(msgs: list) -> int:
                              + (len(json.dumps(m["tool_calls"])) if "tool_calls" in m else 0) for m in msgs)
 
 
+def history_window(messages: list) -> list:
+    """The newest chat messages for the model, at most MAX_HISTORY. The start moves in steps, not on every turn:
+    llama.cpp reads the whole history again whenever the first message of it changes."""
+    step = max(1, MAX_HISTORY // 4 * 2)  # even from a limit of 4 up, so the window begins with a user message
+    over = len(messages) - MAX_HISTORY if MAX_HISTORY > 0 else 0
+    return messages[math.ceil(max(0, over) / step) * step:]
+
+
 def fit_context(msgs: list) -> None:
     """Shrink msgs in place until the estimated prompt fits PROMPT_BUDGET: oldest chat history first
     (whole turns), then this turn's oldest tool outputs. Never touches the system prompt, the current
-    user message or the newest message."""
+    user message or the newest message. History is dropped in blocks, for the same reason as in history_window."""
     cur = max(i for i, m in enumerate(msgs) if m["role"] == "user")  # current user message
-    while prompt_chars(msgs) > PROMPT_BUDGET and cur > 1:
+    total, block = prompt_chars(msgs), max(1, PROMPT_BUDGET // 8)
+    goal = total - math.ceil((total - PROMPT_BUDGET) / block) * block if total > PROMPT_BUDGET else PROMPT_BUDGET
+    while prompt_chars(msgs) > goal and cur > 1:
         del msgs[1]
         cur -= 1
         while cur > 1 and msgs[1]["role"] != "user":  # keep a user message first
@@ -1309,7 +1320,7 @@ async def run(chat: dict, think: bool | None = None, gpu_owner: str = ""):
     tainted = False
     try:
         yield sse({"type": "chat", "id": chat["id"], "title": chat["title"]})
-        window = chat["messages"][-MAX_HISTORY:]
+        window = history_window(chat["messages"])
         atts = newest_attachments(window)
         sees = await models.vision_support() if atts else None  # True / False, or None when llama-server does not say (then it is tried)
         pics = await asyncio.to_thread(load_pixels, atts) if atts and sees is not False else {}
