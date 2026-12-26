@@ -633,6 +633,8 @@ def _sd_job(kind: str, body: dict, cog: bool = False, on_poll=None, stop=None, j
 
 def generate_video(prompt: str, width: int = 256, height: int = 256, frames: int = 17, steps: int | None = None, seed: int = 42,
                    source: str = "", frame: str = "last", join: bool = True) -> str | tuple[str, list]:
+    if isinstance(seed, bool):  # int() would make true 1 and false 0
+        return "error: seed must be an integer"
     prompt, width, height, frames, seed = prompt.strip(), int(width), int(height), int(frames), int(seed)
     if not prompt:
         return "error: empty prompt"
@@ -676,6 +678,8 @@ def generate_video(prompt: str, width: int = 256, height: int = 256, frames: int
 
 def generate_image(prompt: str, width: int = 512, height: int = 512, seed: int = -1, source: str = "", strength: float = 0.75,
                    frame: str = "last") -> str | tuple[str, list]:
+    if isinstance(seed, bool):  # int() would make true 1 and false 0
+        return "error: seed must be an integer"
     prompt, width, height, seed = prompt.strip(), int(width), int(height), int(seed)
     if not prompt:
         return "error: empty prompt"
