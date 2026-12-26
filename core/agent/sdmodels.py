@@ -260,6 +260,12 @@ def read_ram_mb():
     return None
 
 
+async def job_ram_mb():
+    """RAM a job finds: MemAvailable, or more while a chat model is loaded, because the job unloads it first. None: cannot be read."""
+    ram = await asyncio.to_thread(read_ram_mb)
+    return None if ram is None else max(ram, (await models.machine())["ram_free_mb"])
+
+
 def fit_result(need_mb, vram, basis, ref, ram_mb=None):
     """Same four verdicts as the chat fit check (models.assess). need_mb is what the GPU holds during a job; sd.cpp moves what does not fit
     to RAM or disk, so a verdict past 'tight' means slower, not impossible, until RAM runs out too."""
@@ -293,7 +299,7 @@ async def fit_for(p, sizes):
     if not t:
         return None
     vram = await vram_mb()
-    ram = await models.cached(("sd-ram",), 10, lambda: asyncio.to_thread(read_ram_mb))
+    ram = await models.cached(("sd-ram",), 10, job_ram_mb)
     if p.get("engine") == "cogvideo":
         mb = weights_mb(p, sizes, t)
         return fit_result(mb + t["resident_mb"] if mb else None, vram, t["basis"], t["ref"], ram)

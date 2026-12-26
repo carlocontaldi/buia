@@ -296,7 +296,8 @@ a while.
      with the reason as a tooltip in the check box. Streamed sd presets use the resident compute-buffer estimate (or
      `--max-vram` when set), not the file size; CogVideoX uses the transformer + VAE size; a single-file checkpoint adds
      its exact weights, counted from the safetensors header. The compute-buffer part is an estimate per family, not
-     derived from the header. Unknown sizes show no badge. Measured so far: Wan 2.1 at 512x512 with 33 frames on 8 GB;
+     derived from the header. Unknown sizes show no badge. Here and for chat models, the RAM a loaded chat model holds
+     counts as free, because that model is unloaded first. Measured so far: Wan 2.1 at 512x512 with 33 frames on 8 GB;
      CogVideoX 2B for speed only (below), its peak VRAM not yet recorded; not yet Wan 2.2 TI2V 5B, FLUX.1 schnell, SDXL
      and SD 1.x.
    - **Custom models.** Check any Hugging Face repo of a supported family and add a file: Z-Image Turbo, Wan 2.1 T2V

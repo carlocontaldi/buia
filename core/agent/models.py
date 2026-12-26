@@ -29,6 +29,7 @@ KV_TYPE = os.getenv("KV_CACHE_TYPE", "q8_0")  # same value llama-server runs wit
 KV_BPE = {"f32": 4.0, "f16": 2.0, "bf16": 2.0, "q8_0": 34 / 32, "q5_1": 24 / 32, "q5_0": 22 / 32,
           "q4_1": 20 / 32, "q4_0": 18 / 32}  # bytes per KV element
 VRAM_RESERVE_MB = int(os.getenv("VRAM_RESERVE_MB", "2048"))  # what Windows & co. use while a model is loaded
+RAM_OTHERS_MB = 2048  # RAM in use with no chat model loaded: about 1.9 GB of the 11.6 GB Docker VM on the test laptop
 FIT_TARGET_MB = 1024  # llama-server's default --fit-target margin
 SETTINGS = Path("/data/buia/.buia-settings.json")
 MB = 1024 * 1024
@@ -477,6 +478,9 @@ async def machine() -> dict:
         hw["model_loaded"] = any(m["status"] in ("loaded", "loading") for m in await list_models())
     except HTTPException:
         hw["model_loaded"] = False
+    hw["ram_free_mb"] = hw.get("ram_avail_mb", 0)  # what the next model or job finds: a loaded chat model is unloaded before it
+    if hw["model_loaded"]:
+        hw["ram_free_mb"] = max(hw["ram_free_mb"], hw.get("ram_total_mb", 0) - RAM_OTHERS_MB)
     if hw["gpu"]:  # VRAM used by other apps: measured when idle, assumed while a model is loaded
         hw["others_mb"] = VRAM_RESERVE_MB if hw["model_loaded"] else hw["gpu"]["used_mb"]
         hw["usable_mb"] = max(0, hw["gpu"]["total_mb"] - hw["others_mb"] - FIT_TARGET_MB)
@@ -504,8 +508,9 @@ def assess(size_bytes: int, arch, hw: dict, ctx: int = CTX_SIZE, extra_mb: float
     if per_tok:
         cap = (arch.get("ctx_train") or 10**9)
         res["max_ctx"] = max(0, min(cap, int((usable - w - over) / per_tok)))
-    ram_free = max(0, hw["ram_avail_mb"] - 1536 - cpu_mb)  # keep some RAM for the OS
-    if cpu_mb > max(0, hw["ram_avail_mb"] - 1536):  # parts kept on the CPU must fit in RAM whatever the GPU verdict
+    ram = hw.get("ram_free_mb", hw["ram_avail_mb"])
+    ram_free = max(0, ram - 1536 - cpu_mb)  # keep some RAM for the OS
+    if cpu_mb > max(0, ram - 1536):  # parts kept on the CPU must fit in RAM whatever the GPU verdict
         return {**res, "verdict": "no", "reason": f"Not enough RAM for the parts kept on the CPU (about {round(cpu_mb / 1024, 1)} GB)."}
     if need <= 0.9 * usable:
         v, why = "fits", "Runs fully on the GPU with room to spare."
