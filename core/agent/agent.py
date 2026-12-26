@@ -478,6 +478,7 @@ POLL_LOST = 30  # seconds a server may stay silent (restart, hiccup) before a jo
 # CogVideoX-2b (cogvideo service, chosen in the Settings panel) has one fixed format; these must equal cogvideo/server.py. Steps: 50 is the model card's value.
 # Measured on the 8 GB laptop: about 200-250 s at 10 steps, so the 1-hour timeout leaves room for 50 steps.
 COG_FORMAT, COG_STEPS, COG_DEFAULT_STEPS, COG_TIMEOUT = (720, 480, 49), (10, 50), 50, 3600
+COG_I2V_TIMEOUT = 10800  # CogVideoX 5B I2V on the same laptop: about 2 min per step, so 50 steps take about 1 h 45 min
 NO_PICTURE_MODEL = ("error: the video model in use makes video from text only. Select Wan 2.2 TI2V 5B or CogVideoX 5B I2V in Settings "
                     "to start a video from a picture or continue one.")
 NEEDS_PICTURE_MODEL = ("error: the video model in use (CogVideoX 5B I2V) starts every video from a picture: give a source (a picture, or a video to continue). "
@@ -554,7 +555,7 @@ def _sd_job(kind: str, body: dict, cog: bool = False, on_poll=None, stop=None, j
     panel's Cancel button). The chat tools use neither. join_with: the name of an earlier clip the new video is joined after (continue this video)."""
     label = "video" if kind == "vid_gen" else "image"
     base = sdmodels.COG_URL if cog else SD_VIDEO_URL if kind == "vid_gen" else SD_URL
-    timeout = COG_TIMEOUT if cog else VIDEO_TIMEOUT
+    timeout = VIDEO_TIMEOUT if not cog else COG_I2V_TIMEOUT if "init_image" in body else COG_TIMEOUT  # a start picture means the 5B model
     try:  # check the server before unloading the chat model
         caps = httpx.get(f"{base}/sdcpp/v1/capabilities", timeout=5)
         caps.raise_for_status()

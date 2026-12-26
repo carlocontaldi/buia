@@ -400,9 +400,10 @@ too. In **Settings** download *CogVideoX 5B I2V* (about 21.6 GB from `zai-org/Co
   (`enable_sequential_cpu_offload`). That runs on any GPU but is slow. The fit check in Settings shows it as running
   with offload.
 - **Measured on the 8 GB laptop** (Windows, 11.6 GiB of RAM for Docker): a video at 10 steps took 22 min, one that
-  continued it and was joined to it 23 min; GPU memory in use peaked at about 6.7 GB. The default of 50 steps was not
-  run and takes longer, possibly past the 1 hour timeout. Peak RAM and the quality of continued videos are not measured.
-  The same out-of-memory risk as for the 2B on the Ubuntu PC applies, more so.
+  continued it and was joined to it 23 min; GPU memory in use peaked at about 6.7 GB. Each step took about 2 min, so at
+  the default of 50 steps expect about 1 h 45 min (an estimate; the timeout for this model is 3 hours), and the chat
+  waits that long. Peak RAM and the quality of continued videos are not measured. The same out-of-memory risk as for
+  the 2B on the Ubuntu PC applies, more so.
 
 ## Pictures and videos as input
 
