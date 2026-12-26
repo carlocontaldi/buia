@@ -64,6 +64,7 @@ Two PCs, always with thinking mode on:
 | Video, from the chat | every installed engine | Wan 2.2 only |
 | Video dashboard | every installed engine | Wan 2.1 and Wan 2.2; CogVideoX fails (see below) |
 | Image dashboard | works | works |
+| Pictures and videos as input | work (Bonsai-27B reads them) | not tested |
 
 CogVideoX gave the better videos on Windows. On the Ubuntu PC its jobs end with "killed: probably out of memory" (exit
 code -9, the process was killed), in the dashboard and in the chat, and Wan 2.1 worked from the dashboard only, not from
@@ -400,8 +401,8 @@ too. In **Settings** download *CogVideoX 5B I2V* (about 21.6 GB from `zai-org/Co
 - The 11.3 GB transformer (bf16) is bigger than an 8 GB GPU, so it is moved to the GPU layer by layer
   (`enable_sequential_cpu_offload`). That runs on any GPU but is slow. The fit check in Settings shows it as running
   with offload.
-- **Measured on the 8 GB laptop** (Windows, 11.6 GiB of RAM for Docker): a video at 10 steps took 22 min, one that
-  continued it and was joined to it 23 min; GPU memory in use peaked at about 6.7 GB. Each step took about 2 min, so at
+- **Measured on the 8 GB laptop** (Windows, 11.6 GiB of RAM for Docker): a video at 10 steps took 22 to 25 min, one
+  that continued it and was joined to it 23 min; GPU memory in use peaked at 7.5 GB. Each step took about 2 min, so at
   the default of 50 steps expect about 1 h 45 min (an estimate; the timeout for this model is 3 hours), and the chat
   waits that long. Peak RAM and the quality of continued videos are not measured. The same out-of-memory risk as for
   the 2B on the Ubuntu PC applies, more so.
@@ -438,9 +439,8 @@ which is told what the file is and may open files only.
   like this one" work from the chat too.
 
 Not done: video as a model's own input kind (a video is always frames, which works with every vision model), video to video
-(restyling a clip) and mask editing. None of this has run on real hardware yet: the tests use stand-ins for llama-server and
-stable-diffusion.cpp, and what the pinned llama-server reports about a model's vision, and which projector it loads, are
-taken from its documentation.
+(restyling a clip) and mask editing. Tested on the Windows PC only (see [What was tested](#what-was-tested)); with
+Bonsai-27B, llama-server loaded the Q8_0 projector.
 
 ## Security
 
