@@ -10,12 +10,13 @@ x-logging: &logging              # Docker keeps container logs forever unless to
 
 services:
   llama:
-    image: ${LLAMA_IMAGE:-ghcr.io/ggml-org/llama.cpp:server-cuda13@sha256:222d8eeee19c4407a0ad00eec534dc5d372c706c4c67f58e3993a25ed8ed3d3e}   # pinned to the build known to work (2026-11-06); CUDA 13 needs NVIDIA driver 580 or newer. Older driver: LLAMA_IMAGE=ghcr.io/ggml-org/llama.cpp:server-cuda in .env
+    image: ${LLAMA_IMAGE:-ghcr.io/ggml-org/llama.cpp:server-cuda13@sha256:b6c8dbfedb5b346eb25a781c8de24e63997eca949d99388b90ced3795ebe8a7e}   # pinned to build b13709; Qwen4 needs b12969 or newer; CUDA 13 needs NVIDIA driver 580 or newer. Older driver: LLAMA_IMAGE=ghcr.io/ggml-org/llama.cpp:server-cuda in .env
     restart: unless-stopped
     logging: *logging
     environment:
       LLAMA_CACHE: /models            # downloaded models live in this named volume
       HF_TOKEN: ${HF_TOKEN:-}         # only needed for gated Hugging Face repos
+      LLAMA_ARG_MOE_CACHE_FIT: ${MOE_CACHE_FIT:-1}   # a mixture-of-experts model too big for the GPU (e.g. Qwen4-35B-A3B): experts stay in RAM, the busiest ones are cached in VRAM. Others are not affected. 0 = off
     volumes:
       - models:/models
     # Router mode: no -m / -hf here. Models are downloaded, loaded and switched from the web UI.
