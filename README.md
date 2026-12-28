@@ -42,7 +42,7 @@ over Tailscale.
     Docker Desktop for Linux, neither of which gives containers the GPU. SELinux hosts (Fedora, RHEL), rootless Docker
     and Podman are untested.
 - NVIDIA driver recent enough for CUDA 13: 580 or newer on Linux (the compose file uses `server-cuda13`, pinned by
-  digest to a known working build; for an older driver put `LLAMA_IMAGE=ghcr.io/ggml-org/llama.cpp:server-cuda` in
+  digest to build b13709; for an older driver put `LLAMA_IMAGE=ghcr.io/ggml-org/llama.cpp:server-cuda` in
   `core/.env`)
 - Git. Tailscale if you want phone access.
 - For image and video generation (`-Sd` / `--sd`): the sd image is built for one GPU architecture, 12.0 by default (RTX
@@ -271,6 +271,19 @@ password), `WEB_ACCESS` (`on` by default, see Web access), `NO_VISION` (`1`: cha
 - Linux, the agent cannot save chats, notes or models (`Permission denied`): those folders belong to root, because
   Docker ran as root before `BUIA_UID` was in `.env`. `./setup.sh` prints the `sudo chown -R` command for the folders it
   finds.
+
+## Qwen4
+
+In **Settings**, check `unsloth/Qwen4-35B-A3B-GGUF`. It needs llama.cpp b12969 or newer. The default image is new
+enough, but a `LLAMA_IMAGE` line in `core/.env` overrides it: delete that line, or refresh it with `-Llama` / `--llama`.
+
+- The download is 11 to 22 GB larger than what the model takes in memory: its last file is a lookup table that
+  llama.cpp reads from the SSD as it goes.
+- With an 8 GB GPU and about 16 GB of RAM for Docker, `UD-IQ2_XS` (24.5 GB to download, about 13 GB in memory) is a
+  place to start. With `memory=24GB` in `.wslconfig` the 3-bit and 4-bit quants pass the fit check too.
+- Experts that do not fit in VRAM stay in RAM, with the busiest cached on the GPU (`MOE_CACHE_FIT` in `core/.env`).
+- Tick **Think** for code and multi-step tasks. Do not add `--reasoning-effort` to `LLAMA_EXTRA_ARGS`: Qwen4 then
+  refuses every message sent with Think off.
 
 ## Web access
 
