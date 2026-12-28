@@ -166,6 +166,15 @@ class ArchitectureTests(unittest.TestCase):
         self.assertTrue(a["swa"])
         self.assertEqual(a["experts"], 8)
 
+    def test_qwen4_counts_only_the_sparse_attention_layers_and_their_indexer_keys(self):
+        keys = {"block_count": 9, "embedding_length": 2048, "attention.head_count": 16, "attention.head_count_kv": 2, "attention.key_length": 256,
+                "attention.value_length": 256, "attention.indexer.key_length": 128, "attention.compress_ratios": [0, 0, 0, 4, 0, 0, 0, 4, 4],
+                "nextn_predict_layers": 1}  # the 9th layer is the MTP block
+        def info(arch):
+            return self.m.arch_info({"general.architecture": arch, **{f"{arch}.{k}": v for k, v in keys.items()}})
+        self.assertEqual(info("qwen4exp")["kv_elems"], 2 * (2 * (256 + 256) + 2 * 128))
+        self.assertEqual(info("deepseek4")["kv_elems"], 9 * 2 * (256 + 256))  # compress ratios mean something else elsewhere
+
     def test_kv_size_per_token_follows_the_cache_type(self):
         m = self.m
         self.assertIsNone(m.kv_mb_per_token(None))
@@ -421,6 +430,11 @@ class RouterEventTests(unittest.TestCase):
         self.assertEqual(self.m.LIVE["m"]["message"], "{'code': 3}")
         a({"model": "m", "event": "download_failed", "data": {"message": "x" * 300}})
         self.assertEqual(self.m.LIVE["m"]["message"], "x" * 200)
+
+    def test_a_cancelled_download_is_not_a_failed_one(self):
+        self.m.LIVE["m"] = {"state": "downloading"}
+        self.m.apply_event({"model": "m", "event": "download_failed", "data": {"stopped": True}})
+        self.assertNotIn("m", self.m.LIVE)
 
     def test_loading_shows_the_progress_value(self):
         a = self.m.apply_event

@@ -33,6 +33,12 @@ def tiny_gguf(pad=0, count=None):
     return gguf(*entries, count=count)
 
 
+def shard(*tensors):
+    """A GGUF shard header: one key, then the names of its tensors."""
+    head = b"GGUF" + struct.pack("<IQQ", 3, len(tensors), 1) + text("split.name", "x")
+    return head + b"".join(struct.pack("<Q", len(t)) + t.encode() + struct.pack("<IQIQ", 1, 8, 0, 0) for t in tensors)
+
+
 class Fake:
     """llama-server's router (host llama) and Hugging Face (host huggingface.co) behind one transport."""
 
@@ -649,6 +655,58 @@ class CheckRepoTests(ModelsCase):
             await self.m.check_repo("o/r")
         self.assertEqual(seen[:2], [(("files", "o/r"), 300), (("arch", "o/r"), 3600)])
         self.assertEqual(len(self.fake.requests), 2)  # the second call came from the cache
+
+
+class DiskTableTests(ModelsCase):
+    """Qwen4 ships its n-gram table as a last shard that llama.cpp reads from disk: it is on disk, not in memory."""
+
+    def setUp(self):
+        super().setUp()
+
+        async def machine(): return dict(CheckRepoTests.HW)
+        self.patch(self.m, "machine", machine)
+        self.first, self.last = "m-Q4_K_M-00001-of-00002.gguf", "m-Q4_K_M-00002-of-00002.gguf"
+        self.fake.files = [(self.first, 20 * GB), (self.last, 12 * GB)]
+        self.fake.blobs = {self.first: gguf(text("general.architecture", "qwen4exp")), self.last: shard("per_layer_token_embd.weight")}
+
+    async def quant(self):
+        self.m._CACHE.clear()
+        return (await self.m.check_repo("o/r"))["quants"][0]
+
+    async def test_the_table_does_not_count_as_memory_but_still_as_disk_space(self):
+        q = await self.quant()
+        self.assertEqual((q["weights_mb"], q["table_mb"], q["size_mb"]), (round(20 * GB / MB), round(12 * GB / MB), round(32 * GB / MB)))
+        self.patch(self.m, "machine", mock.AsyncMock(return_value={**CheckRepoTests.HW, "disk_free_mb": 25 * GB / MB}))
+        self.assertFalse((await self.quant())["disk_ok"])
+
+    async def test_a_last_shard_with_weights_in_it_counts(self):
+        for tensors in (("blk.0.attn_k.weight",), ("per_layer_token_embd.weight", "blk.0.attn_k.weight")):
+            with self.subTest(tensors=tensors):
+                self.fake.blobs[self.last] = shard(*tensors)
+                q = await self.quant()
+                self.assertEqual((q["weights_mb"], q["table_mb"]), (round(32 * GB / MB), 0))
+
+    async def test_an_unreadable_shard_counts(self):
+        for blob in (b"GGML" + bytes(40), shard("per_layer_token_embd.weight")[:20]):
+            with self.subTest(blob=blob[:4]):
+                self.fake.blobs[self.last] = blob
+                self.assertEqual((await self.quant())["table_mb"], 0)
+
+    async def test_a_table_llama_cpp_would_load_whole_counts(self):
+        self.fake.files = [(self.first, 20 * GB), (self.last, 4 << 30)]
+        self.assertEqual((await self.quant())["table_mb"], 0)
+
+    async def test_other_architectures_are_not_probed(self):
+        self.fake.blobs[self.first] = tiny_gguf()
+        self.assertEqual((await self.quant())["table_mb"], 0)
+        self.assertNotIn(self.last, " ".join(r.url.path for r in self.fake.requests))
+
+
+    async def test_the_id_is_the_one_llama_server_lists_the_download_under(self):
+        self.fake.files = [("UD-Q4_K_XL/m-UD-Q4_K_XL.gguf", GB), ("m-Q8_0.gguf", 2 * GB), ("UD-Q8_0/m-UD-Q8_0.gguf", 3 * GB)]
+        self.fake.blobs = {"UD-Q4_K_XL/m-UD-Q4_K_XL.gguf": tiny_gguf()}
+        self.assertEqual([(q["tag"], q["id"]) for q in (await self.m.check_repo("o/r"))["quants"]],
+                         [("UD-Q4_K_XL", "o/r:Q4_K_XL"), ("Q8_0", "o/r:Q8_0"), ("UD-Q8_0", "o/r:UD-Q8_0")])
 
 
 class EndpointTests(ModelsCase):
