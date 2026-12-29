@@ -5,10 +5,16 @@
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta
       name="description"
-      content="BUIA is a local AI assistant for chat, notes, image generation, and video generation."
+      content="Chat, images, video and notes on your own NVIDIA GPU. Private files and client work stay on your machine, and there is no monthly bill."
     >
     <meta name="theme-color" content="#07150f">
-    <title>BUIA — your local AI workshop</title>
+    <meta property="og:type" content="website">
+    <meta property="og:title" content="BUIA: sovereign Artisanal Intelligence">
+    <meta property="og:description" content="Your Bottega Unipersonale d’Intelligenza Artigianale, on your own NVIDIA GPU. No ads, no metering, no landlord.">
+    <meta property="og:url" content="https://carlocontaldi.github.io/buia/">
+    <meta property="og:image" content="https://carlocontaldi.github.io/buia/assets/buia-banner.png">
+    <meta name="twitter:card" content="summary_large_image">
+    <title>BUIA: sovereign Artisanal Intelligence</title>
     <link rel="icon" href="assets/buia-logo-256.png" type="image/png">
     <link rel="stylesheet" href="styles.css">
   </head>
@@ -20,6 +26,7 @@
       </a>
       <nav aria-label="Main navigation">
         <a href="#features">Features</a>
+        <a href="#fit">Is it for you?</a>
         <a href="#getting-started">Get started</a>
         <a class="nav-github" href="https://github.com/carlocontaldi/buia">GitHub <span aria-hidden="true">↗</span></a>
       </nav>
@@ -28,23 +35,24 @@
     <main id="top">
       <section class="hero page-width" aria-labelledby="hero-title">
         <div class="hero-copy">
-          <p class="eyebrow"><span class="status-dot"></span> A one-person AI workshop</p>
-          <h1 id="hero-title">Your AI.<br><span>At home.</span></h1>
+          <p class="eyebrow"><span class="status-dot"></span> Keeping Big AI in the dark</p>
+          <h1 id="hero-title">Your sovereign <span>Artisanal Intelligence</span> workshop.</h1>
           <p class="hero-description">
-            Meet BUIA: a local, standalone assistant for thinking, making, and keeping your work close.
+            Running everything on your own machine means your private files and client work are not sent to an AI
+            company’s servers, and there is no monthly bill.
           </p>
           <div class="hero-actions">
             <a class="button button-primary" href="#getting-started">Set it up <span aria-hidden="true">↓</span></a>
             <a class="button button-secondary" href="https://github.com/carlocontaldi/buia">Explore the project <span aria-hidden="true">↗</span></a>
           </div>
-          <p class="hero-note">Open source · Runs on your own hardware · No hosted assistant account</p>
+          <p class="hero-note">Open source, with no account and no meter. You need an NVIDIA GPU.</p>
         </div>
         <figure class="hero-art">
           <img
             src="assets/buia-banner.png"
             alt="BUIA's green-themed chat interface with chat, image and video generation, notes, and web search."
             width="1280"
-            height="720"
+            height="640"
           >
           <figcaption><span class="status-dot"></span> Your workshop, running locally</figcaption>
         </figure>
@@ -60,12 +68,12 @@
           <article class="feature-card">
             <span class="feature-icon" aria-hidden="true">✳</span>
             <h3>Think it through</h3>
-            <p>Stream conversations with local language models, with optional web search when you need it.</p>
+            <p>Stream conversations with local language models. Models that can see also read your pictures and videos.</p>
           </article>
           <article class="feature-card">
             <span class="feature-icon" aria-hidden="true">▧</span>
             <h3>Make something</h3>
-            <p>Generate images and videos with optional engines that run alongside your assistant.</p>
+            <p>Add the optional engines to make images and short videos from the chat or from their own dashboards, starting from text or a picture.</p>
           </article>
           <article class="feature-card">
             <span class="feature-icon" aria-hidden="true">⌘</span>
@@ -75,9 +83,58 @@
           <article class="feature-card">
             <span class="feature-icon" aria-hidden="true">⌂</span>
             <h3>Reach it your way</h3>
-            <p>Use the web UI locally, or reach it from your phone over your own Tailscale network.</p>
+            <p>Use the web UI on your PC, or reach it from your phone over your own Tailscale network.</p>
           </article>
         </div>
+      </section>
+
+      <section class="ownership page-width" aria-labelledby="ownership-title">
+        <div class="section-heading">
+          <h2 id="ownership-title">Not an AI factory. A bottega.</h2>
+          <p>Big AI builds factories and rents them to you by the month. This workshop is yours.</p>
+        </div>
+        <dl class="ownership-list">
+          <div>
+            <dt>Your work stays home</dt>
+            <dd>The models run on your GPU. Chats, notes, uploads and generated media are files on your disk.</dd>
+          </div>
+          <div>
+            <dt>No meter</dt>
+            <dd>No subscription, API key or per-token price. You supply the hardware and the electricity.</dd>
+          </div>
+          <div>
+            <dt>No retirement date</dt>
+            <dd>A downloaded model is a file on your disk, which its publisher cannot take back.</dd>
+          </div>
+        </dl>
+        <p class="fine-print">
+          Web search is on by default, and its search words go to public search engines. You can switch it off.
+          <a class="text-link" href="https://github.com/carlocontaldi/buia#what-leaves-your-pc">See everything that leaves your PC</a>
+        </p>
+      </section>
+
+      <section class="fit page-width" id="fit" aria-labelledby="fit-title">
+        <div class="section-heading">
+          <h2 id="fit-title">Is it for you?</h2>
+          <p>
+            The catch first: you need an NVIDIA graphics card, and more video memory means a better time.
+            If you play games or edit video, you may already own one.
+          </p>
+        </div>
+        <table class="fit-table">
+          <thead>
+            <tr><th scope="col">Your PC</th><th scope="col">What to expect</th></tr>
+          </thead>
+          <tbody>
+            <tr><th scope="row">8 GB VRAM, 32 GB RAM<span>Tested: RTX 5050 Laptop, Windows 11</span></th><td>Chat, images, and video with every installed engine.</td></tr>
+            <tr><th scope="row">GTX 1650<span>Tested: Ubuntu 26.04</span></th><td>Small chat models, images and Wan video. CogVideoX ran out of memory.</td></tr>
+            <tr><th scope="row">AMD, Intel, Apple or no GPU</th><td>Not supported.</td></tr>
+          </tbody>
+        </table>
+        <p class="fine-print">
+          Video means short clips for drafts and ideas, not finished footage. Gaming? Quit Docker before you play.
+          <a class="text-link" href="https://github.com/carlocontaldi/buia#is-it-for-you">Read the details</a>
+        </p>
       </section>
 
       <section class="getting-started page-width" id="getting-started" aria-labelledby="getting-started-title">

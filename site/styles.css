@@ -134,8 +134,8 @@ p {
 
 h1 {
   margin-bottom: 22px;
-  font-size: clamp(3.2rem, 6vw, 5.3rem);
-  line-height: 0.99;
+  font-size: clamp(2.6rem, 5vw, 4rem);
+  line-height: 1.02;
   letter-spacing: -0.07em;
 }
 
@@ -292,6 +292,84 @@ h2 {
   line-height: 1.65;
 }
 
+.ownership,
+.fit {
+  padding-block: 0 90px;
+}
+
+.ownership .section-heading {
+  max-width: 660px;
+}
+
+.ownership-list {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 28px;
+  margin: 0 0 24px;
+}
+
+.ownership-list > div {
+  padding-top: 18px;
+  border-top: 2px solid var(--green);
+}
+
+.ownership-list dt {
+  margin-bottom: 8px;
+  font-weight: 700;
+}
+
+.ownership-list dd {
+  margin: 0;
+  color: var(--muted);
+  font-size: 0.9rem;
+  line-height: 1.65;
+}
+
+.fit-table {
+  width: 100%;
+  margin-bottom: 20px;
+  border-collapse: collapse;
+  text-align: left;
+  font-size: 0.9rem;
+  line-height: 1.6;
+}
+
+.fit-table th,
+.fit-table td {
+  padding: 16px 18px 16px 0;
+  border-bottom: 1px solid var(--line);
+  vertical-align: top;
+  text-align: left;
+}
+
+.fit-table thead th {
+  color: var(--green-soft);
+  font-size: 0.8rem;
+}
+
+.fit-table tbody th {
+  width: 40%;
+}
+
+.fit-table th span {
+  display: block;
+  color: var(--muted);
+  font-size: 0.78rem;
+  font-weight: 400;
+}
+
+.fit-table td {
+  color: var(--muted);
+}
+
+.fine-print {
+  max-width: 640px;
+  margin-bottom: 0;
+  color: var(--muted);
+  font-size: 0.82rem;
+  line-height: 1.7;
+}
+
 .getting-started {
   display: grid;
   grid-template-columns: 0.82fr 1.18fr;
@@ -423,6 +501,11 @@ pre {
     grid-template-columns: repeat(2, 1fr);
   }
 
+  .ownership-list {
+    grid-template-columns: 1fr;
+    gap: 20px;
+  }
+
   .getting-started {
     grid-template-columns: 1fr;
     gap: 30px;
@@ -448,12 +531,16 @@ pre {
     display: none;
   }
 
+  nav a {
+    white-space: nowrap;
+  }
+
   .hero {
     padding-block: 52px 60px;
   }
 
   h1 {
-    font-size: clamp(3rem, 16vw, 4.2rem);
+    font-size: clamp(2.4rem, 12vw, 3.4rem);
   }
 
   .hero-description {
@@ -462,6 +549,11 @@ pre {
 
   .features {
     padding-block: 58px 64px;
+  }
+
+  .ownership,
+  .fit {
+    padding-block: 0 64px;
   }
 
   .feature-grid {
@@ -487,6 +579,12 @@ pre {
   .site-footer p {
     order: 1;
     width: 100%;
+  }
+}
+
+@media (max-width: 380px) {
+  nav a[href="#getting-started"] {
+    display: none;
   }
 }
 
