@@ -12,7 +12,7 @@
 >
 > Dark; without light.
 >
-> **BUIA**: *Bottega Unipersonale d'Intelligenza Artificiale*, a one-person AI workshop.
+> **BUIA**: *Bottega Unipersonale d'Intelligenza Artigianale*, a one-person workshop of artisanal intelligence.
 
 <p align="center">
   <img src="assets/buia-banner.png" alt="" width="1280">
