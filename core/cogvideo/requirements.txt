@@ -286,9 +286,9 @@ httpx2==2.18.4 \
     --hash=sha256:4927c24567c854a0dc8b36fdfad0c112145d201b6471da55e033bb12a1a7f689 \
     --hash=sha256:7004a5b106745b48a99065df79d62b7718a5ae8808e50ed2dfc11b0609972e19
     # via huggingface-hub
-huggingface-hub==2.8.0 \
-    --hash=sha256:4c14389247457225fa4f2eddbf59d39ec7fa5dcaec3d5d3aa641df19f443fa3e \
-    --hash=sha256:e70940e7dda7b2c49d5bfe521d380501322ba9b96c33745318ffd902793c5ad6
+huggingface-hub==2.9.0 \
+    --hash=sha256:08e97630ce5248b617c0a686a3be71763c64a2722e985866a8100efccb8ea68e \
+    --hash=sha256:ef7a99c29ce9320f07957d608362496454dfaf1700d3e924d6a663ca762b3a35
     # via
     #   accelerate
     #   diffusers
@@ -1356,9 +1356,9 @@ truststore==0.10.5 \
     # via
     #   httpcore2
     #   httpx2
-typer==0.33.0 \
-    --hash=sha256:d4c1e13f5b76f7f97fd678f7da7fcefa7ec7c30a11e81715b33fbed97491e691 \
-    --hash=sha256:efef0de082a72f37737f68075b41218c9445c7271b79be0f177a7195e7ffc37b
+typer==0.34.0 \
+    --hash=sha256:61cb083a192423e053bdf341f0d52b65112bf057681fffec5874fc4a301d19b9 \
+    --hash=sha256:68f2838437a9b34d51124d1959c34980bb04f7bd572741a870f400cf57437188
     # via transformers
 typing-extensions==4.16.0 \
     --hash=sha256:481caa481374e813c1b176ada14e97f1f67a4539ce9cfeb3f350d78d6370c2e8 \
