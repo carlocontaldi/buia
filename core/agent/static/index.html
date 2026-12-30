@@ -469,7 +469,7 @@ function renderQuants(j) {
   if (a && a.swa) box.append(el('div', { class: 'muted', textContent: 'Sliding-window attention: the KV estimate is an upper bound.' }));
   for (const q of j.quants) {
     const have = state.models.some(m => m.id.toLowerCase() === q.id.toLowerCase());
-    const need = `needs about ${GB(q.need_mb)}` + (j.hardware.usable_mb != null ? ` of ${GB(j.hardware.usable_mb)} usable` : '') + (q.max_ctx != null ? ` · max context about ${Math.floor(q.max_ctx / 1024)}k` : '') + (q.vision_mb ? ` · reads pictures (its vision projector, ${GB(q.vision_mb)}, is included)` : '');
+    const need = `needs about ${GB(q.need_mb)}` + (j.hardware.usable_mb != null ? ` of ${GB(j.hardware.usable_mb)} usable` : '') + (q.max_ctx != null ? ` · max context about ${Math.floor(q.max_ctx / 1024)}k` : '') + (q.vision_mb ? ` · reads pictures (its vision projector, ${GB(q.vision_mb)}, is included)` : '') + (q.table_mb ? ` · ${GB(q.table_mb)} of the files is a lookup table that stays on disk` : '');
     const btn = el('button', { textContent: have ? 'Installed' : !q.disk_ok ? 'Not enough disk' : q.verdict === 'no' ? 'Download anyway' : 'Download', disabled: have || !q.disk_ok, onclick: () => startDownload(j.repo, q) });
     box.append(el('div', { class: 'q' },
       el('div', { class: 'qh' }, el('b', { textContent: q.tag }), el('span', { textContent: size(q.size_mb) + (q.shards > 1 ? ` (${q.shards} files)` : '') }),

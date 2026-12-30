@@ -3,24 +3,80 @@
   BUIA
 </h1>
 
+<p align="center">
+  <b>Your sovereign Artisanal Intelligence, out of Big AI's sight.</b><br>
+  Chat, images, video and notes on your own NVIDIA GPU. No ads, no metering, no landlord.
+</p>
+
 > **bu·ia** · Italian /ˈbuja/ (*BOO-ya*) · *adjective*, feminine of *buio*
 >
 > Dark; without light.
 >
-> **BUIA**: *Bottega Unipersonale d'Intelligenza Artificiale*, a one-person AI workshop.
+> **BUIA**: *Bottega Unipersonale d'Intelligenza Artigianale*, a one-person workshop of artisanal intelligence.
 
-<br>
+<p align="center">
+  <img src="assets/buia-banner.png" alt="" width="1280">
+</p>
 
-A local standalone personal assistant: llama.cpp (router mode, CUDA) plus a small FastAPI agent and a web UI. It
+Running everything on your own machine means your private files and client work are not sent to an AI company's
+servers, and there is no monthly bill.
+
+BUIA is a local standalone personal assistant: llama.cpp (router mode, CUDA) plus a small FastAPI agent and a web UI. It
 generates text, images and videos, reads and writes your notes through file tools, searches the web and reads pages,
 remembers things in `BUIA.md`, streams replies, keeps chat history as JSON files, and can be reached from your phone
 over Tailscale.
 
-<br>
+[Is it for you?](#is-it-for-you) · [What leaves your PC](#what-leaves-your-pc) · [Install](#install) ·
+[Requirements](#requirements) · [Security](#security)
 
-<p align="center">
-  <img src="assets/buia-banner.png" alt="" width="1280"><br>
-</p>
+## Yours, all of it
+
+Big AI builds factories and rents them to you by the month. BUIA is a *bottega*: a workshop you own.
+
+- **Your work stays home.** The models run on your GPU. Chats, notes, uploads and generated media are files on your
+  disk.
+- **No meter.** MIT-licensed, with no account, API key, subscription or per-token price. You supply the hardware and the
+  electricity.
+- **No retirement date.** A model you downloaded is a file on your disk, which its publisher cannot take back. BUIA
+  itself moves to a newer version when you run the setup script.
+
+## Is it for you?
+
+The catch first: you need an NVIDIA graphics card, and the more video memory it has, the better BUIA runs. If you play
+games or edit video you may already own one, which makes you the easiest fit.
+
+| Your PC | What to expect |
+| --- | --- |
+| 8 GB of VRAM and 32 GB of RAM (tested: RTX 5050 Laptop, Windows 11) | Chat (up to a 27B model in a 1-bit quant), images, and video with every installed engine. The presets are sized for this. |
+| GTX 1650 (tested: Ubuntu 26.04) | Small chat models (4B was the largest tried), images and Wan video. CogVideoX ran out of memory. |
+| More than 8 GB of VRAM | Room for bigger models; not tested. |
+| AMD, Intel or Apple graphics, or no GPU | Not supported. |
+
+The default llama.cpp image needs a GTX 16 or RTX 20 series card or newer (CUDA 13); older NVIDIA cards are untested.
+Details are under [Requirements](#requirements) and [What was tested](#what-was-tested).
+
+- **Gamers:** BUIA shares the GPU with your games, and a loaded model keeps its video memory. Quit Docker Desktop before
+  you play (Linux: `sudo systemctl stop docker.socket docker.service`; this stops your other containers too). BUIA comes
+  back when Docker starts again.
+- **Video editors:** expect short clips for drafts and ideas, not finished footage. CogVideoX makes 6 s at 720x480 in
+  about 200-250 s at 10 steps on the 8 GB laptop, and its picture-to-video model needs 22-25 min. Before paid work, read
+  the model's licence (see [Licences](#licences)).
+- **Client work and private files:** read the next section, and consider turning web access off.
+
+## What leaves your PC
+
+The models run locally, and BUIA itself sends no telemetry. These things do use the network:
+
+- **Web search and page reading**, on by default: search words go through your own SearXNG to public search engines, and
+  pages are fetched from their sites. The model chooses the words, so they can contain text from your notes. Set
+  `WEB_ACCESS=off` in `core/.env` if that is not acceptable (see [Web access](#web-access)).
+- **Model downloads and checks**: models come from Hugging Face, and llama.cpp can ask it for a repo's current files
+  when it loads a chat model (without an answer it uses the copy on disk).
+- **Installing and updating** fetch code, packages and container images.
+- **Phone access**, only if you set it up: it goes through your [Tailscale](https://tailscale.com) network and needs a
+  Tailscale account.
+
+Docker Desktop and Tailscale are other companies' software with their own data settings.
 
 | Service | Started | What it does |
 |---|---|---|
@@ -42,7 +98,7 @@ over Tailscale.
     Docker Desktop for Linux, neither of which gives containers the GPU. SELinux hosts (Fedora, RHEL), rootless Docker
     and Podman are untested.
 - NVIDIA driver recent enough for CUDA 13: 580 or newer on Linux (the compose file uses `server-cuda13`, pinned by
-  digest to a known working build; for an older driver put `LLAMA_IMAGE=ghcr.io/ggml-org/llama.cpp:server-cuda` in
+  digest to build b13709; for an older driver put `LLAMA_IMAGE=ghcr.io/ggml-org/llama.cpp:server-cuda` in
   `core/.env`)
 - Git. Tailscale if you want phone access.
 - For image and video generation (`-Sd` / `--sd`): the sd image is built for one GPU architecture, 12.0 by default (RTX
@@ -271,6 +327,19 @@ password), `WEB_ACCESS` (`on` by default, see Web access), `NO_VISION` (`1`: cha
 - Linux, the agent cannot save chats, notes or models (`Permission denied`): those folders belong to root, because
   Docker ran as root before `BUIA_UID` was in `.env`. `./setup.sh` prints the `sudo chown -R` command for the folders it
   finds.
+
+## Qwen4
+
+In **Settings**, check `unsloth/Qwen4-35B-A3B-GGUF`. It needs llama.cpp b12969 or newer. The default image is new
+enough, but a `LLAMA_IMAGE` line in `core/.env` overrides it: delete that line, or refresh it with `-Llama` / `--llama`.
+
+- The download is 11 to 22 GB larger than what the model takes in memory: its last file is a lookup table that
+  llama.cpp reads from the SSD as it goes.
+- With an 8 GB GPU and about 16 GB of RAM for Docker, `UD-IQ2_XS` (24.5 GB to download, about 13 GB in memory) is a
+  place to start. With `memory=24GB` in `.wslconfig` the 3-bit and 4-bit quants pass the fit check too.
+- Experts that do not fit in VRAM stay in RAM, with the busiest cached on the GPU (`MOE_CACHE_FIT` in `core/.env`).
+- Tick **Think** for code and multi-step tasks. Do not add `--reasoning-effort` to `LLAMA_EXTRA_ARGS`: Qwen4 then
+  refuses every message sent with Think off.
 
 ## Web access
 

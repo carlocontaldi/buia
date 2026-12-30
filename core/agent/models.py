@@ -104,11 +104,11 @@ def apply_event(ev: dict) -> None:
         files = [f for f in data.values() if isinstance(f, dict)]
         LIVE[model] = {"state": "downloading", "done": sum(f.get("done", 0) for f in files),
                        "total": sum(f.get("total", 0) for f in files)}
-    elif kind == "download_failed":
+    elif kind == "download_failed" and not data.get("stopped"):  # "stopped": a client cancelled it, which is not an error
         LIVE[model] = {"state": "failed", "message": str(data.get("message") or data or "download failed")[:200]}
     elif kind == "model_status" and data.get("status") == "loading":
         LIVE[model] = {"state": "loading", "progress": (data.get("progress") or {}).get("value")}
-    elif kind in ("download_finished", "model_status", "model_remove"):
+    elif kind in ("download_finished", "download_failed", "model_status", "model_remove"):
         LIVE.pop(model, None)  # the model list shows the new state
 
 
@@ -311,6 +311,20 @@ def parse_gguf(buf: bytes) -> dict:
     return meta
 
 
+def table_only(buf: bytes) -> bool:
+    """Whether a GGUF shard holds nothing but the n-gram lookup table (Qwen4's "engram"), told the way llama.cpp tells it."""
+    b = _Buf(buf)
+    if b.take(4) != b"GGUF":
+        raise ValueError("not a GGUF file")
+    b.num("I")  # version
+    if b.num("Q") != 1:  # tensor count: stops here for the shards with the weights
+        return False
+    for _ in range(b.num("Q")):
+        b.string(keep=False)
+        b.value(b.num("I"), keep=False)
+    return b.string() == "per_layer_token_embd.weight"
+
+
 def arch_info(meta: dict) -> dict:
     a = meta.get("general.architecture")
     if not a:
@@ -325,6 +339,10 @@ def arch_info(meta: dict) -> dict:
     if layers and klen and vlen and kv is not None:
         per_layer = kv if isinstance(kv, list) else [kv] * layers
         elems = sum(per_layer) * (klen + vlen)
+        ratios = g("attention.compress_ratios")
+        if a == "qwen4exp" and isinstance(ratios, list):  # Qwen4: only the sparse-attention layers (ratio above 0) keep a cache, with their indexer keys
+            main = ratios[:layers - (g("nextn_predict_layers") or 0)]  # the MTP layers at the end are allocated for speculative decoding only
+            elems = sum(n * (klen + vlen) + 2 * (g("attention.indexer.key_length") or 0) for n, r in zip(per_layer, main) if r)
     return {"arch": a, "name": meta.get("general.name"), "layers": layers, "ctx_train": g("context_length"),
             "kv_elems": elems, "swa": g("attention.sliding_window") is not None, "experts": g("expert_count")}
 
@@ -371,6 +389,13 @@ _QUANT = re.compile(r"(?<![A-Za-z0-9])((?:UD-)?(?:IQ\d(?:_[A-Z0-9]+)*|Q\d(?:_[A-
 _NOT_A_MODEL = re.compile(r"mmproj|dspark|dflash|eagle|draft|mtp|imatrix|adapter|(?<![a-z])loras?(?![a-z])", re.I)
 
 
+def router_tag(tag: str, tags: list[str]) -> str:
+    """The tag llama-server knows a quant by: the last part of the file name, so an Unsloth "UD-Q4_K_M" file is listed as "Q4_K_M" once downloaded.
+    The prefix stays when the repo also has a plain file of that name, which llama-server would otherwise take."""
+    plain = re.sub(r"^UD-", "", tag, flags=re.I)
+    return tag if plain.upper() in (t.upper() for t in tags) else plain
+
+
 def group_quants(files: list[dict]) -> list[dict]:
     """One entry per quantization tag (split files summed); projector and drafter files are ignored."""
     groups: dict[str, dict] = {}
@@ -399,11 +424,11 @@ def vision_projector(files: list[dict]) -> dict | None:
     return next((f for f in found if re.search(r"(?<![A-Za-z0-9])(?:F16|BF16)(?![A-Za-z0-9])", f["path"], re.I)), max(found, key=lambda f: f["size"]))
 
 
-async def gguf_header(repo: str, path: str) -> dict:
-    """Architecture info from the first bytes of a GGUF file (Range request; never downloads the whole file)."""
+async def gguf_header(repo: str, path: str, read=lambda buf: arch_info(parse_gguf(buf)), first: int = 1 << 20):
+    """What `read` finds in the first bytes of a GGUF file, by default the architecture info (Range request; never downloads the whole file)."""
     url = f"{HF}/{repo}/resolve/main/{quote(path)}"
     async with httpx.AsyncClient(timeout=30, follow_redirects=True, headers=_hf_headers()) as c:
-        for size in (1 << 20, 4 << 20, 16 << 20, 64 << 20):
+        for size in (first, 4 << 20, 16 << 20, 64 << 20):
             buf = bytearray()
             async with c.stream("GET", url, headers={"Range": f"bytes=0-{size - 1}"}) as r:
                 r.raise_for_status()
@@ -412,7 +437,7 @@ async def gguf_header(repo: str, path: str) -> dict:
                     if len(buf) >= size:
                         break  # a server that ignores Range must not make us read the whole file
             try:
-                return arch_info(parse_gguf(bytes(buf)))
+                return read(bytes(buf))
             except NeedMore:
                 if len(buf) < size:
                     raise ValueError("truncated GGUF header")
@@ -429,6 +454,21 @@ async def cached(key, ttl: float, fn):
     val = await fn()
     _CACHE[key] = (time.time(), val)
     return val
+
+
+LAZY_MIN = 4 << 30  # llama.cpp's default --lazy-mode reads a table above this size from disk, row by row, instead of loading it
+
+
+async def disk_table_bytes(repo: str, arch, quant: dict, sizes: dict) -> int:
+    """Bytes of a quant that stay on disk and take no GPU memory or RAM: Qwen4's n-gram table, shipped as the last shard. 0 when that cannot be told."""
+    last = quant["files"][-1]
+    if not arch or arch.get("arch") != "qwen4exp" or len(quant["files"]) < 2 or sizes[last] <= LAZY_MIN:
+        return 0
+    try:
+        alone = await cached(("table", repo, last), 3600, lambda: gguf_header(repo, last, table_only, 64 << 10))
+    except (httpx.HTTPError, ValueError):
+        return 0  # counted as weights: the verdict errs on the careful side
+    return sizes[last] if alone else 0
 
 
 # ---------- machine + estimate ----------
@@ -539,10 +579,12 @@ async def check_repo(repo: str) -> dict:
         arch_err = None
     hw = await machine()
     proj = vision_projector(files)
+    sizes = {f["path"]: f["size"] for f in files}
+    tables = await asyncio.gather(*(disk_table_bytes(repo, arch, q, sizes) for q in quants))
     out = []
-    for q in quants:
-        a = assess(q["size"], arch, hw, extra_mb=proj["size"] / MB if proj else 0.0)
-        a.update(tag=q["tag"], id=f"{repo}:{q['tag']}", size_mb=round(q["size"] / MB), shards=len(q["files"]), vision_mb=round(proj["size"] / MB) if proj else 0,
+    for q, table in zip(quants, tables):
+        a = assess(q["size"] - table, arch, hw, extra_mb=proj["size"] / MB if proj else 0.0)
+        a.update(tag=q["tag"], id=f"{repo}:{router_tag(q['tag'], [x['tag'] for x in quants])}", size_mb=round(q["size"] / MB), shards=len(q["files"]), vision_mb=round(proj["size"] / MB) if proj else 0, table_mb=round(table / MB),
                  disk_ok=hw["disk_free_mb"] >= q["size"] / MB + 1024)
         out.append(a)
     return {"repo": repo, "ctx": CTX_SIZE, "kv_type": KV_TYPE, "arch": arch, "arch_error": arch_err, "hardware": hw, "quants": out}

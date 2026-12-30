@@ -1157,6 +1157,14 @@ class VisionRefused(RuntimeError):
     """llama-server says the model it runs cannot read the pictures of the request (no vision projector, or a text-only model)."""
 
 
+QWEN4 = re.compile(r"qwen4(?![\d.])", re.I)  # in the model id, e.g. unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_M
+# The sampling of the Qwen4 model card, by whether it thinks. llama-server's defaults (temperature 0.8, top_k 40, min_p 0.05) are not what it was tuned for.
+QWEN4_SAMPLING = {True: {"temperature": 1.0, "top_p": 0.95, "top_k": 20, "min_p": 0.0, "presence_penalty": 0.0},
+                  False: {"temperature": 0.7, "top_p": 0.8, "top_k": 20, "min_p": 0.0, "presence_penalty": 1.5}}
+# Unsloth: their three smallest quants can loop, thinking or not.
+QWEN4_SMALL = re.compile(r":(?:UD-)?(?:IQ1_S|IQ1_M|IQ2_XXS)$", re.I)
+
+
 async def llm_stream(msgs, think: bool | None = None):
     """Yield ("reasoning", text) / ("delta", text) while tokens arrive, ("length", "") if the context
     filled up, then ("message", assistant_msg). Raises IncompleteStreamError if EOF arrives without a completion signal.
@@ -1166,6 +1174,10 @@ async def llm_stream(msgs, think: bool | None = None):
     payload = {"model": model, "messages": msgs, "tools": TOOLS, "stream": True}
     if think is not None:  # a template argument, applied by llama-server (--jinja) on every request
         payload["chat_template_kwargs"] = {"enable_thinking": think}
+    if QWEN4.search(model):
+        payload.update(QWEN4_SAMPLING[think is not False])
+        if QWEN4_SMALL.search(model):
+            payload.update(min_p=0.01, presence_penalty=1.5)
     async with httpx.AsyncClient(base_url=LLAMA_URL, timeout=httpx.Timeout(900, connect=10)) as client:
         async with client.stream("POST", "/v1/chat/completions",
                                  json=payload) as r:
