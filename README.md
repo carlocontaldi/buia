@@ -26,7 +26,7 @@ generates text, images and videos, reads and writes your notes through file tool
 remembers things in `BUIA.md`, streams replies, keeps chat history as JSON files, and can be reached from your phone
 over Tailscale.
 
-[Is it for you?](#is-it-for-you) · [What leaves your PC](#what-leaves-your-pc) · [Install](#install) ·
+[In use](#in-use) · [Is it for you?](#is-it-for-you) · [What leaves your PC](#what-leaves-your-pc) · [Install](#install) ·
 [Requirements](#requirements) · [Security](#security)
 
 ## Yours, all of it
@@ -40,6 +40,21 @@ Big AI builds factories and rents them to you by the month. BUIA is a *bottega*:
 - **No retirement date.** A model you downloaded is a file on your disk, which its publisher cannot take back. BUIA
   itself moves to a newer version when you run the setup script.
 
+## In use
+
+From the Windows test PC (RTX 5050 Laptop, 8 GB VRAM), with Qwen4-35B-A3B and **Think** on: a question in Italian, then a
+request to translate the chat. The replies are the model's own and are not fact-checked.
+
+<p align="center">
+  <a href="assets/screenshots/chat-italian.png"><img src="assets/screenshots/chat-italian.png" alt="A question in Italian and Qwen4's answer in the web UI" width="49%"></a>
+  <a href="assets/screenshots/chat-translation.png"><img src="assets/screenshots/chat-translation.png" alt="The same chat translated into English, with the model's thinking open" width="49%"></a>
+</p>
+
+<p align="center">
+  <img src="assets/screenshots/phone-chat.png" alt="The web UI on an Android phone" width="320"><br>
+  <sub>The same chat on an Android phone.</sub>
+</p>
+
 ## Is it for you?
 
 The catch first: you need an NVIDIA graphics card, and the more video memory it has, the better BUIA runs. If you play
@@ -47,7 +62,7 @@ games or edit video you may already own one, which makes you the easiest fit.
 
 | Your PC | What to expect |
 | --- | --- |
-| 8 GB of VRAM and 32 GB of RAM (tested: RTX 5050 Laptop, Windows 11) | Chat (up to a 27B model in a 1-bit quant), images, and video with every installed engine. The presets are sized for this. |
+| 8 GB of VRAM and 32 GB of RAM (tested: RTX 5050 Laptop, Windows 11) | Chat (up to Qwen4-35B-A3B, a mixture-of-experts model, in a 2-bit quant), images, and video with every installed engine. The presets are sized for this. |
 | GTX 1650 (tested: Ubuntu 26.04) | Small chat models (4B was the largest tried), images and Wan video. CogVideoX ran out of memory. |
 | More than 8 GB of VRAM | Room for bigger models; not tested. |
 | AMD, Intel or Apple graphics, or no GPU | Not supported. |
@@ -115,12 +130,13 @@ Two PCs, always with thinking mode on:
 
 | | Windows 11 (RTX 5050, 8 GB VRAM, 32 GB RAM) | Ubuntu 26.04 (GTX 1650) |
 | --- | --- | --- |
-| Chat | Qwen3-4B (Q5_K_M), Bonsai-27B (Q1_0) | Qwen2.5-1.5B-Instruct (Q4_0), Qwen2.5-Coder-1.5B-Instruct (Q4_0), gemma-3-4b-it (Q4_K_M), Ternary-Bonsai-2-2B (Q2_0) |
+| Chat | Qwen3-4B (Q5_K_M), Bonsai-27B (Q1_0), Qwen4-35B-A3B (UD-IQ2_XS) | Qwen2.5-1.5B-Instruct (Q4_0), Qwen2.5-Coder-1.5B-Instruct (Q4_0), gemma-3-4b-it (Q4_K_M), Ternary-Bonsai-2-2B (Q2_0) |
 | Images | work | work |
 | Video, from the chat | every installed engine | Wan 2.2 only |
 | Video dashboard | every installed engine | Wan 2.1 and Wan 2.2; CogVideoX fails (see below) |
 | Image dashboard | works | works |
-| Pictures and videos as input | work (Bonsai-27B reads them) | not tested |
+| Pictures and videos as input | work (Bonsai-27B reads both; Qwen4-35B-A3B read a picture) | not tested |
+| Web UI on a phone | chat works (Android) | not tested |
 
 CogVideoX gave the better videos on Windows. On the Ubuntu PC its jobs end with "killed: probably out of memory" (exit
 code -9, the process was killed), in the dashboard and in the chat, and Wan 2.1 worked from the dashboard only, not from
@@ -337,6 +353,8 @@ enough, but a `LLAMA_IMAGE` line in `core/.env` overrides it: delete that line, 
   llama.cpp reads from the SSD as it goes.
 - With an 8 GB GPU and about 16 GB of RAM for Docker, `UD-IQ2_XS` (24.5 GB to download, about 13 GB in memory) is a
   place to start. With `memory=24GB` in `.wslconfig` the 3-bit and 4-bit quants pass the fit check too.
+- Tried on the 8 GB test PC with `UD-IQ2_XS` and Think on: chat in Italian and English, reading an attached picture and
+  calling the video tool. Speed and memory use are not recorded.
 - Experts that do not fit in VRAM stay in RAM, with the busiest cached on the GPU (`MOE_CACHE_FIT` in `core/.env`).
 - Tick **Think** for code and multi-step tasks. Do not add `--reasoning-effort` to `LLAMA_EXTRA_ARGS`: Qwen4 then
   refuses every message sent with Think off.
