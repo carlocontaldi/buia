@@ -263,6 +263,11 @@ marked `fits`, click **Use**.
   dashboard](#video-dashboard).
 - **Attach** (the paperclip beside the message box, or paste a picture) puts pictures and videos on a message, see
   [Pictures and videos as input](#pictures-and-videos-as-input).
+- **Ask to see what you already have** ("show me a random picture", "the latest cat video"): the model searches the names
+  and folders of PNG, JPEG, WebP, GIF, WebM, MP4 and MOV files in `buia/` and `vault/` and shows up to 4 in the chat. It is
+  given the names, not the pictures. BUIA's own art in `assets/` and `site/` is left out unless you name the folder. A
+  generated file shown this way counts as used by that chat. To build on a file that is outside `generated/` and
+  `inputs/`, attach it first. A MOV plays only if your browser can play its codec.
 - **Think** lets the model reason before it answers (slower, uses more context). Off by default.
 - **Theme** (in Settings, beside This machine): Plain (default, follows your operating system's light or dark setting),
   Light, Dark, Sepia, BUIA. Think and Theme are kept per browser.
@@ -555,6 +560,8 @@ request, so the limits that matter are in the code:
   containers (the model server, the search server), cloud metadata addresses and your tailnet are refused. This is
   checked again at every redirect and the connection goes to the address that was checked, so a second DNS answer cannot
   redirect it. It reads at most 1.5 MB of HTML, text, JSON or XML per page, and 8000 characters per tool call.
+- `/api/files/` hands the browser pictures and videos from `buia/` and `vault/`, by extension, after the login. It
+  refuses what the file tools refuse (a clone of this repo, `.obsidian/`, paths outside the two folders) and hidden files.
 - Uploads (`/api/inputs`) need the login like everything else. A file is kept only when its first bytes say PNG, JPEG, WebP,
   GIF, WebM, MP4 or MOV and ffmpeg can read a picture from it; it is stored under a name BUIA makes (the name the browser sent
   only flavours it), and ffmpeg is told the file's kind, may open files only (no network, no playlists) and runs in a private
